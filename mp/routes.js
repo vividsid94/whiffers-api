@@ -11,6 +11,17 @@
 //   POST /mp/games/:id/resign
 //   POST /mp/games/:id/rematch       ask for a rematch; both asking starts it
 //
+// Direct challenges (challenges.js) - signed-in players only:
+//   GET  /mp/people                  people you've played: online? challengeable?
+//   GET  /mp/social                  your settings { showOnline, allowChallenges, blocked }
+//   POST /mp/social                  change them   { showOnline?, allowChallenges? }
+//   POST /mp/social/block            { username, blocked }
+//   GET  /mp/challenges              { incoming, outgoing } (after a reload)
+//   POST /mp/challenges              { username, settings } challenge someone
+//   POST /mp/challenges/:id/accept   starts the game -> { gameId }
+//   POST /mp/challenges/:id/decline
+//   POST /mp/challenges/:id/cancel   (the challenger)
+//
 // Who you are: the seat token you got when creating/joining (X-Seat-Token
 // header), or - for signed-in players - your session, so you can pick a game
 // back up on another device. Signed-in players play as their username;
@@ -34,6 +45,8 @@ import {
 import { flagTime } from './clock.js';
 import { createHub } from './hub.js';
 import { saveFinished, GUEST_NAME } from '../games/archive.js';
+import { readSocial, writeSocial } from '../auth/userData.js';
+import { createChallengeBook, challengeView, opponentsOf, peopleFor, visibleStatus } from './challenges.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const CODE_RE = /^[A-Z0-9]{8}$/;
@@ -84,6 +97,14 @@ export function createMultiplayer({ store, auth, isAllowedOrigin, archive = null
   const router = express.Router();
   const hub = createHub({ store, auth, isAllowedOrigin, now });
   const timers = new Map();
+  // Direct challenges: an unanswered one tells both sides it's over.
+  const book = createChallengeBook({
+    now,
+    onExpire: (c) => {
+      hub.sendToUser(c.fromId, { type: 'challenge-ended', id: c.id, reason: 'unavailable' });
+      hub.sendToUser(c.toId, { type: 'challenge-cancelled', id: c.id });
+    },
+  });
 
   // One operation per game at a time (moves, timeouts, rematch), so the
   // compare-and-swap save only ever loses to another process, never to us.
@@ -353,6 +374,138 @@ export function createMultiplayer({ store, auth, isAllowedOrigin, archive = null
     } catch (err) { next(err); }
   });
 
+  // --- Direct challenges ------------------------------------------------------
+
+  // A signed-in player with a username, or an error.
+  async function me(req) {
+    const user = await signedInUser(req);
+    if (!user) throw new HttpError(401, { error: 'sign_in_required' });
+    const pub = publicUser(user);
+    if (!pub.username) throw new HttpError(409, { error: 'pick_username', reason: 'Pick a username first' });
+    return { id: user.id, name: pub.username };
+  }
+  async function userByName(name) {
+    if (typeof name !== 'string' || !/^[A-Za-z0-9_]{3,20}$/.test(name)) return null;
+    const ctx = await auth.$context;
+    return ctx.adapter.findOne({ model: 'user', where: [{ field: 'username', value: name.toLowerCase() }] });
+  }
+  const challengeLimiter = limiter(60 * 60 * 1000, 60);
+
+  router.get('/people', moveLimiter, async (req, res, next) => {
+    try {
+      const self = await me(req);
+      res.json({ people: await peopleFor({ auth, archive, hub, book, userId: self.id }) });
+    } catch (err) { next(err); }
+  });
+
+  async function socialView(social) {
+    const ctx = await auth.$context;
+    const blocked = [];
+    for (const id of social.blocked) {
+      const u = await ctx.adapter.findOne({ model: 'user', where: [{ field: 'id', value: id }] });
+      if (u?.username) blocked.push(publicUser(u).username);
+    }
+    return { showOnline: social.showOnline, allowChallenges: social.allowChallenges, blocked };
+  }
+
+  router.get('/social', moveLimiter, async (req, res, next) => {
+    try { res.json(await socialView(await readSocial(auth, (await me(req)).id))); } catch (err) { next(err); }
+  });
+  router.post('/social', moveLimiter, async (req, res, next) => {
+    try {
+      const self = await me(req);
+      const updated = { ...(await readSocial(auth, self.id)) };
+      if (typeof req.body?.showOnline === 'boolean') updated.showOnline = req.body.showOnline;
+      if (typeof req.body?.allowChallenges === 'boolean') updated.allowChallenges = req.body.allowChallenges;
+      res.json(await socialView(await writeSocial(auth, self.id, updated)));
+    } catch (err) { next(err); }
+  });
+  router.post('/social/block', moveLimiter, async (req, res, next) => {
+    try {
+      const self = await me(req);
+      const target = await userByName(req.body?.username);
+      if (!target || target.id === self.id) throw new HttpError(404, { error: 'player_not_found' });
+      const current = await readSocial(auth, self.id);
+      const blocked = new Set(current.blocked);
+      if (req.body?.blocked === false) blocked.delete(target.id); else blocked.add(target.id);
+      res.json(await socialView(await writeSocial(auth, self.id, { ...current, blocked: [...blocked] })));
+    } catch (err) { next(err); }
+  });
+
+  router.get('/challenges', moveLimiter, async (req, res, next) => {
+    try {
+      const self = await me(req);
+      const out = book.outgoing(self.id);
+      res.json({ incoming: book.incoming(self.id).map(challengeView), outgoing: out ? challengeView(out) : null });
+    } catch (err) { next(err); }
+  });
+
+  // Every "can't challenge" reason looks the same to the challenger, so
+  // nobody learns they've been blocked or that someone's hiding.
+  const unavailable = () => new HttpError(409, { error: 'unavailable', reason: 'They are not available right now' });
+
+  router.post('/challenges', challengeLimiter, async (req, res, next) => {
+    try {
+      const self = await me(req);
+      const target = await userByName(req.body?.username);
+      if (!target || target.id === self.id) throw new HttpError(404, { error: 'player_not_found' });
+      const settings = { ...parseSettings(req.body?.settings), firstPlayer: 'random' };
+      if (book.outgoing(self.id)) throw new HttpError(409, { error: 'already_challenging', reason: 'You already have a challenge waiting' });
+      if (book.cooling(self.id, target.id)) throw new HttpError(429, { error: 'too_soon', reason: 'Give them a minute before asking again' });
+      const played = (await opponentsOf(archive, self.id)).some((p) => p.userId === target.id);
+      if (!played) throw new HttpError(403, { error: 'not_played', reason: 'You can challenge people once you have played them' });
+      const theirs = await readSocial(auth, target.id);
+      if (!theirs.allowChallenges || theirs.blocked.includes(self.id) || (await visibleStatus(auth, hub, target.id)) !== 'online') throw unavailable();
+      const c = book.add({ fromId: self.id, fromName: self.name, toId: target.id, toName: publicUser(target).username, settings });
+      hub.sendToUser(target.id, { type: 'challenge', challenge: challengeView(c) });
+      res.status(201).json({ challenge: challengeView(c) });
+    } catch (err) { next(err); }
+  });
+
+  // The challenged player says yes: an invite from the challenger, joined by
+  // them, exactly like a friend game started from a link.
+  router.post('/challenges/:id/accept', moveLimiter, async (req, res, next) => {
+    try {
+      const self = await me(req);
+      const c = book.get(String(req.params.id));
+      if (!c || c.toId !== self.id) throw new HttpError(404, { error: 'challenge_not_found' });
+      book.remove(c.id);
+      const created = createInvite({ settings: c.settings, creator: { userId: c.fromId, name: c.fromName, guest: false }, now: now() });
+      await store.insert(created.game);
+      const saved = await locked(created.game.id, async () => {
+        const game = await store.get(created.game.id);
+        const joined = await joinInvite(game, { userId: self.id, name: self.name, guest: false }, now());
+        return saveAndPush(joined.game, game.version);
+      });
+      hub.sendToUser(c.fromId, { type: 'challenge-accepted', id: c.id, gameId: saved.id });
+      res.json({ gameId: saved.id });
+    } catch (err) { next(err); }
+  });
+
+  router.post('/challenges/:id/decline', moveLimiter, async (req, res, next) => {
+    try {
+      const self = await me(req);
+      const c = book.get(String(req.params.id));
+      if (!c || c.toId !== self.id) throw new HttpError(404, { error: 'challenge_not_found' });
+      book.remove(c.id, { cool: true });
+      hub.sendToUser(c.fromId, { type: 'challenge-ended', id: c.id, reason: 'unavailable' });
+      hub.sendToUser(c.toId, { type: 'challenge-cancelled', id: c.id }); // their other tabs
+      res.json({ ok: true });
+    } catch (err) { next(err); }
+  });
+
+  router.post('/challenges/:id/cancel', moveLimiter, async (req, res, next) => {
+    try {
+      const self = await me(req);
+      const c = book.get(String(req.params.id));
+      if (!c || c.fromId !== self.id) throw new HttpError(404, { error: 'challenge_not_found' });
+      book.remove(c.id);
+      hub.sendToUser(c.toId, { type: 'challenge-cancelled', id: c.id });
+      hub.sendToUser(c.fromId, { type: 'challenge-ended', id: c.id, reason: 'cancelled' });
+      res.json({ ok: true });
+    } catch (err) { next(err); }
+  });
+
   // Errors: known ones carry their own status/body; anything else is logged
   // with a request id - no internals leak.
   router.use((err, req, res, next) => {
@@ -368,6 +521,7 @@ export function createMultiplayer({ store, auth, isAllowedOrigin, archive = null
   function close() {
     for (const t of timers.values()) clearTimeout(t);
     timers.clear();
+    book.close();
     hub.close();
   }
 

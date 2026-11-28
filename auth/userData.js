@@ -10,6 +10,9 @@
 //   settings: { theme: 'light'|'dark', soundMuted: boolean }
 //   streak:   { win: number }
 //   hwr:      { best: number, exhibits: { [id]: { at: ISO, seen: boolean } } }
+//   social:   { showOnline: boolean, allowChallenges: boolean, blocked: [userId] }
+//             (direct challenges, mp/challenges.js) - changed only through
+//             its own routes, never by a device's saved-progress sync
 
 export const userDataPlugin = () => ({
   id: 'whiffers-user-data',
@@ -52,7 +55,19 @@ export function cleanData(input) {
     }
     out.hwr = { best: num(input.hwr.best), exhibits };
   }
+  if (isObj(input.social)) out.social = cleanSocial(input.social);
   return out;
+}
+
+export const DEFAULT_SOCIAL = { showOnline: true, allowChallenges: true, blocked: [] };
+
+export function cleanSocial(input) {
+  const s = isObj(input) ? input : {};
+  return {
+    showOnline: s.showOnline !== false,
+    allowChallenges: s.allowChallenges !== false,
+    blocked: Array.isArray(s.blocked) ? [...new Set(s.blocked.filter((id) => typeof id === 'string' && id.length <= 100))].slice(0, 500) : [],
+  };
 }
 
 // Combining what's stored with what a device sends. Settings and the streak
@@ -63,6 +78,8 @@ export function mergeData(stored, incoming) {
   const a = cleanData(stored);
   const b = cleanData(incoming);
   const out = { v: 1 };
+  // Social settings aren't part of a device's sync: keep what's stored.
+  if (a.social) out.social = a.social;
   if (a.settings || b.settings) out.settings = { ...a.settings, ...b.settings };
   if (b.streak || a.streak) out.streak = b.streak ?? a.streak;
   if (a.hwr || b.hwr) {
@@ -84,6 +101,24 @@ export async function readUserData(auth, userId) {
   if (!row) return { data: { v: 1 }, updatedAt: null };
   const data = typeof row.data === 'string' ? JSON.parse(row.data) : row.data;
   return { data: cleanData(data), updatedAt: row.updatedAt };
+}
+
+// Direct-challenge settings (mp/challenges.js).
+export async function readSocial(auth, userId) {
+  const { data } = await readUserData(auth, userId);
+  return data.social ?? { ...DEFAULT_SOCIAL };
+}
+
+// Changes only the social part of the stored data.
+export async function writeSocial(auth, userId, social) {
+  const ctx = await auth.$context;
+  const row = await ctx.adapter.findOne({ model: 'userData', where: [{ field: 'userId', value: userId }] });
+  const stored = row ? (typeof row.data === 'string' ? JSON.parse(row.data) : row.data) : { v: 1 };
+  const data = { ...cleanData(stored), social: cleanSocial(social) };
+  const updatedAt = new Date();
+  if (row) await ctx.adapter.update({ model: 'userData', where: [{ field: 'userId', value: userId }], update: { data, updatedAt } });
+  else await ctx.adapter.create({ model: 'userData', data: { userId, data, updatedAt } });
+  return data.social;
 }
 
 export async function writeUserData(auth, userId, incoming) {

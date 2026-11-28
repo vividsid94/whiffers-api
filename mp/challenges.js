@@ -1,0 +1,120 @@
+// Direct challenges (design/__challenges.html in the frontend repo): a
+// signed-in player challenges someone they've already finished a game with,
+// who's online right now; the other player gets a popup and has 60 seconds
+// to accept. Accepting starts an ordinary friend game (routes.js).
+//
+// Who's online comes from the socket hub's lobby (hub.js); who you've
+// played from your saved games (games/archive.js); each player's settings
+// (show me as online, allow challenges, blocked people) from their saved
+// progress (auth/userData.js readSocial). Pending challenges are kept in
+// memory - there's one API instance, and a challenge only lives a minute.
+
+import crypto from 'crypto';
+import { readSocial } from '../auth/userData.js';
+import { publicUser } from '../auth/mount.js';
+
+export const CHALLENGE_TTL_MS = 60_000;
+// After a "Not now" (or no answer), the same person can't be challenged
+// again by you for this long.
+export const RECHALLENGE_COOLDOWN_MS = 2 * 60_000;
+
+// The people a player has finished games with (both signed in), with the
+// record against each, most recent first. From their saved-game lines.
+export async function opponentsOf(archive, userId) {
+  if (!archive) return [];
+  const lines = await archive.linesForUser(userId);
+  const byId = new Map();
+  for (const g of lines) {
+    const id = g.opponent?.kind === 'player' ? g.opponent.userId : null;
+    if (!id) continue;
+    if (!byId.has(id)) byId.set(id, { userId: id, savedName: g.opponent.name, wins: 0, losses: 0, draws: 0, games: 0, lastPlayedAt: g.endedAt });
+    const p = byId.get(id);
+    p.games++;
+    p[g.result === 'win' ? 'wins' : g.result === 'loss' ? 'losses' : 'draws']++;
+  }
+  return [...byId.values()];
+}
+
+// What a player looks like to others right now: hidden counts as offline.
+export async function visibleStatus(auth, hub, userId) {
+  const status = hub.userStatus(userId);
+  if (status === 'offline') return 'offline';
+  const social = await readSocial(auth, userId);
+  return social.showOnline ? status : 'offline';
+}
+
+// The list on the setup screen and homepage: everyone you've played, their
+// current username, whether they're online, and whether you could
+// challenge them right now.
+export async function peopleFor({ auth, archive, hub, book, userId }) {
+  const ctx = await auth.$context;
+  const out = [];
+  for (const p of await opponentsOf(archive, userId)) {
+    const user = await ctx.adapter.findOne({ model: 'user', where: [{ field: 'id', value: p.userId }] });
+    if (!user?.username) continue; // account gone
+    const status = await visibleStatus(auth, hub, p.userId);
+    const theirs = await readSocial(auth, p.userId);
+    const blocked = theirs.blocked.includes(userId);
+    const name = publicUser(user).username;
+    out.push({
+      username: name.toLowerCase(),
+      name,
+      wins: p.wins, losses: p.losses, draws: p.draws, games: p.games,
+      lastPlayedAt: p.lastPlayedAt,
+      status,
+      // Shown as online but not challengeable looks the same to you as
+      // "they're busy" - nobody learns they've been blocked.
+      canChallenge: status === 'online' && theirs.allowChallenges && !blocked && !book.cooling(userId, p.userId),
+    });
+  }
+  return out;
+}
+
+// Pending challenges and cooldowns.
+export function createChallengeBook({ now = Date.now, onExpire = () => {} } = {}) {
+  const pending = new Map(); // id -> challenge
+  const cooldowns = new Map(); // `${from}>${to}` -> until
+  const timers = new Map();
+
+  const key = (from, to) => `${from}>${to}`;
+
+  return {
+    get: (id) => pending.get(id) ?? null,
+    outgoing: (fromId) => [...pending.values()].find((c) => c.fromId === fromId) ?? null,
+    incoming: (toId) => [...pending.values()].filter((c) => c.toId === toId),
+    cooling: (fromId, toId) => (cooldowns.get(key(fromId, toId)) ?? 0) > now(),
+    add({ fromId, fromName, toId, toName, settings }) {
+      const c = { id: crypto.randomUUID(), fromId, fromName, toId, toName, settings, createdAt: now(), expiresAt: now() + CHALLENGE_TTL_MS };
+      pending.set(c.id, c);
+      const t = setTimeout(() => {
+        if (!pending.has(c.id)) return;
+        pending.delete(c.id);
+        cooldowns.set(key(fromId, toId), now() + RECHALLENGE_COOLDOWN_MS);
+        onExpire(c);
+      }, CHALLENGE_TTL_MS);
+      t.unref?.();
+      timers.set(c.id, t);
+      return c;
+    },
+    // Ends a challenge. cool: start the re-challenge cooldown (declined).
+    remove(id, { cool = false } = {}) {
+      const c = pending.get(id);
+      if (!c) return null;
+      pending.delete(id);
+      clearTimeout(timers.get(id));
+      timers.delete(id);
+      if (cool) cooldowns.set(key(c.fromId, c.toId), now() + RECHALLENGE_COOLDOWN_MS);
+      return c;
+    },
+    close() { for (const t of timers.values()) clearTimeout(t); timers.clear(); pending.clear(); },
+  };
+}
+
+// What each side is told about a challenge.
+export const challengeView = (c) => ({
+  id: c.id,
+  from: { username: c.fromName.toLowerCase(), name: c.fromName },
+  to: { username: c.toName.toLowerCase(), name: c.toName },
+  settings: { mode: c.settings.mode, minutes: c.settings.minutes, overtimeMinutes: c.settings.overtimeMinutes, lexicon: c.settings.lexicon },
+  expiresAt: c.expiresAt,
+});

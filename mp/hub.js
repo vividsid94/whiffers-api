@@ -8,6 +8,13 @@
 //   server -> { type: 'presence', opponentOnline }
 //   server -> { type: 'error', error }               then closes
 //
+// The lobby (direct challenges, challenges.js): a signed-in player's every
+// open Whiffers tab keeps one socket, so the server knows who's online.
+//   client -> { type: 'lobby' }                      (session required)
+//   client -> { type: 'busy', busy }                 in a game or not
+//   server -> { type: 'lobby' }                      you're in
+//   server -> challenge messages (challenges.js)
+//
 // One API instance, so who's watching what is kept in memory.
 
 import { WebSocketServer } from 'ws';
@@ -20,6 +27,7 @@ const PING_MS = 25_000;
 
 export function createHub({ store, auth, isAllowedOrigin, now = Date.now }) {
   const watchers = new Map(); // gameId -> Set<{ ws, seat }>
+  const lobby = new Map(); // userId -> Set<{ ws, busy }>
   const wss = new WebSocketServer({ noServer: true, maxPayload: 4 * 1024 });
 
   const isOnline = (gameId, seat) => [...(watchers.get(gameId) ?? [])].some(w => w.seat === seat && w.ws.readyState === 1);
@@ -27,6 +35,17 @@ export function createHub({ store, auth, isAllowedOrigin, now = Date.now }) {
 
   function presence(gameId) {
     for (const w of watchers.get(gameId) ?? []) send(w.ws, { type: 'presence', opponentOnline: isOnline(gameId, w.seat === 1 ? 2 : 1) });
+  }
+
+  // A signed-in player: 'online', 'busy' (any of their tabs is in a game)
+  // or 'offline' (no tab open).
+  function userStatus(userId) {
+    const conns = [...(lobby.get(userId) ?? [])].filter((c) => c.ws.readyState === 1);
+    if (!conns.length) return 'offline';
+    return conns.some((c) => c.busy) ? 'busy' : 'online';
+  }
+  function sendToUser(userId, msg) {
+    for (const c of lobby.get(userId) ?? []) send(c.ws, msg);
   }
 
   // Pushes each watching seat its own view of `game`.
@@ -50,12 +69,26 @@ export function createHub({ store, auth, isAllowedOrigin, now = Date.now }) {
     ws.isAlive = true;
     ws.on('pong', () => { ws.isAlive = true; });
     let watching = null;
-    const hello = setTimeout(() => { if (!watching) ws.close(4000, 'no watch'); }, HELLO_TIMEOUT_MS);
+    let inLobby = null; // { ws, busy, userId }
+    const hello = setTimeout(() => { if (!watching && !inLobby) ws.close(4000, 'no watch'); }, HELLO_TIMEOUT_MS);
 
     ws.on('message', async (raw) => {
-      if (watching) return; // one game per socket
       let msg;
       try { msg = JSON.parse(String(raw)); } catch { return ws.close(4001, 'bad message'); }
+      if (inLobby) {
+        if (msg?.type === 'busy') inLobby.busy = msg.busy === true;
+        return;
+      }
+      if (msg?.type === 'lobby' && !watching) {
+        const userId = await userIdFrom(req);
+        if (!userId) { send(ws, { type: 'error', error: 'sign_in_required' }); return ws.close(4003, 'sign in'); }
+        clearTimeout(hello);
+        inLobby = { ws, busy: msg.busy === true, userId };
+        if (!lobby.has(userId)) lobby.set(userId, new Set());
+        lobby.get(userId).add(inLobby);
+        return send(ws, { type: 'lobby' });
+      }
+      if (watching) return; // one game per socket
       if (msg?.type !== 'watch' || typeof msg.gameId !== 'string') return ws.close(4001, 'bad message');
       try {
         const game = await store.get(msg.gameId);
@@ -78,6 +111,12 @@ export function createHub({ store, auth, isAllowedOrigin, now = Date.now }) {
 
     ws.on('close', () => {
       clearTimeout(hello);
+      if (inLobby) {
+        const set = lobby.get(inLobby.userId);
+        set?.delete(inLobby);
+        if (set && set.size === 0) lobby.delete(inLobby.userId);
+        return;
+      }
       if (!watching) return;
       const set = watchers.get(watching.gameId);
       set?.delete(watching);
@@ -115,5 +154,5 @@ export function createHub({ store, auth, isAllowedOrigin, now = Date.now }) {
     wss.close();
   }
 
-  return { attach, broadcast, isOnline, close };
+  return { attach, broadcast, isOnline, userStatus, sendToUser, close };
 }
