@@ -47,7 +47,7 @@ import { getRequestUser, publicUser } from '../auth/mount.js';
 import { isAuthOrigin } from '../auth/auth.js';
 import {
   GameRuleError, GUEST_NAME_PATTERN, parseSettings, createInvite, joinInvite, cancelInvite, seatFor, applyMove, resign,
-  requestRematch, checkTimeout, inviteView, seatView,
+  requestRematch, checkTimeout, inviteView, seatView, claimAbandoned,
 } from './game.js';
 import { flagTime } from './clock.js';
 import { createHub } from './hub.js';
@@ -217,7 +217,7 @@ export function createMultiplayer({ store, auth, isAllowedOrigin, archive = null
     return { game, seat };
   }
 
-  const view = (game, seat) => ({ ...seatView(game, seat, now()), opponentOnline: hub.isOnline(game.id, seat === 1 ? 2 : 1) });
+  const view = (game, seat) => ({ ...seatView(game, seat, now()), ...hub.presenceFor(game, seat) });
 
   // --- Middleware ------------------------------------------------------------
 
@@ -359,6 +359,20 @@ export function createMultiplayer({ store, auth, isAllowedOrigin, archive = null
       const saved = await locked(found.id, async () => {
         const game = await store.get(found.id);
         return saveAndPush(resign(game, seat, now()), game.version);
+      });
+      res.json({ game: view(saved, seat) });
+    } catch (err) { next(err); }
+  });
+
+  // Your opponent left (disconnected for 2 minutes on their turn): win.
+  router.post('/games/:id/claim', moveLimiter, async (req, res, next) => {
+    try {
+      const { game: found, seat } = await loadSeat(req);
+      const saved = await locked(found.id, async () => {
+        const game = await store.get(found.id);
+        const timedOut = checkTimeout(game, now());
+        if (timedOut) return saveAndPush(timedOut, game.version);
+        return saveAndPush(claimAbandoned(game, seat, hub.awaySince(game.id, seat === 1 ? 2 : 1), now()), game.version);
       });
       res.json({ game: view(saved, seat) });
     } catch (err) { next(err); }

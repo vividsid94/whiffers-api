@@ -147,7 +147,7 @@ function withPenalties(state, clock) {
   const final = { ...state.final };
   final.player1Score -= pen[1];
   final.player2Score -= pen[2];
-  if (!['resigned', 'drawbackLoss', 'timeout'].includes(state.endReason)) {
+  if (!['resigned', 'abandoned', 'drawbackLoss', 'timeout'].includes(state.endReason)) {
     final.winner = determineWinner({ finalPlayer1Score: final.player1Score, finalPlayer2Score: final.player2Score });
   }
   final.overtimePenalty = pen;
@@ -172,6 +172,29 @@ export function endOnTime(game, now) {
     final: { player1Score: game.state.scores[1], player2Score: game.state.scores[2], winner: loser === 1 ? 'bot' : 'player', timedOut: loser },
   };
   return { ...game, status: 'ended', clock, state: withPenalties(state, clock) };
+}
+
+// Leaving a game: once it's been a player's turn AND they've been
+// disconnected (no open connection to the game - an idle open tab doesn't
+// count) for this long, their opponent may claim the win.
+export const ABANDON_MS = 2 * 60 * 1000;
+
+// When `claimer` may claim the win (ms timestamp), or null. awaySince: when
+// the opponent's last connection to this game dropped, or null if they're
+// connected now.
+export function claimableAt(game, claimer, awaySince) {
+  if (game.status !== 'active' || game.state.ended || awaySince == null) return null;
+  if (game.state.currentPlayer !== other(claimer)) return null;
+  return Math.max(awaySince, game.clock?.turnStartedAt ?? 0) + ABANDON_MS;
+}
+
+// Ends the game as left by the opponent: it counts like their resignation.
+export function claimAbandoned(game, claimer, awaySince, now) {
+  if (game.status !== 'active') throw new GameRuleError(410, 'game_over', 'The game is over');
+  const at = claimableAt(game, claimer, awaySince);
+  if (at == null || now < at) throw new GameRuleError(409, 'not_yet', 'Your opponent can still come back');
+  const resigned = applyResign(game.state, other(claimer));
+  return endIfOver({ ...game, state: { ...resigned, endReason: 'abandoned' } }, now);
 }
 
 // Returns the game ended on time if the player to move has run out, else null.

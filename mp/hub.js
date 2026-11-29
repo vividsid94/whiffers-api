@@ -4,8 +4,10 @@
 //
 // Protocol (JSON messages):
 //   client -> { type: 'watch', gameId, token }      (token optional if signed in)
-//   server -> { type: 'game', game, opponentOnline } (the seat's whole view)
-//   server -> { type: 'presence', opponentOnline }
+//   server -> { type: 'game', game, opponentOnline, claimInMs } (the seat's whole view)
+//   server -> { type: 'presence', opponentOnline, claimInMs }
+// claimInMs: how long until you may claim the win because your opponent
+// left (game.js claimableAt); null while that can't happen.
 //   server -> { type: 'error', error }               then closes
 //
 // The lobby (direct challenges, challenges.js): a signed-in player's every
@@ -19,7 +21,7 @@
 
 import { WebSocketServer } from 'ws';
 import { fromNodeHeaders } from 'better-auth/node';
-import { seatFor, seatView } from './game.js';
+import { seatFor, seatView, claimableAt } from './game.js';
 
 export const SOCKET_PATH = '/mp/socket';
 const HELLO_TIMEOUT_MS = 10_000;
@@ -29,12 +31,28 @@ export function createHub({ store, auth, isAllowedOrigin, now = Date.now }) {
   const watchers = new Map(); // gameId -> Set<{ ws, seat }>
   const lobby = new Map(); // userId -> Set<{ ws, busy }>
   const wss = new WebSocketServer({ noServer: true, maxPayload: 4 * 1024 });
+  // `${gameId}:${seat}` -> when that seat's last connection to the game
+  // dropped. A seat we've never seen connect since this server started counts
+  // as gone since the start (a restart can only make claiming wait longer).
+  const leftAt = new Map();
+  const startedAt = now();
 
   const isOnline = (gameId, seat) => [...(watchers.get(gameId) ?? [])].some(w => w.seat === seat && w.ws.readyState === 1);
   const send = (ws, msg) => { if (ws.readyState === 1) ws.send(JSON.stringify(msg)); };
 
-  function presence(gameId) {
-    for (const w of watchers.get(gameId) ?? []) send(w.ws, { type: 'presence', opponentOnline: isOnline(gameId, w.seat === 1 ? 2 : 1) });
+  // When a seat's player left this game, or null if they're connected.
+  const awaySince = (gameId, seat) => (isOnline(gameId, seat) ? null : leftAt.get(`${gameId}:${seat}`) ?? startedAt);
+
+  // What a seat is told about its opponent being here.
+  function presenceFor(game, seat) {
+    const opp = seat === 1 ? 2 : 1;
+    const at = game ? claimableAt(game, seat, awaySince(game.id, opp)) : null;
+    return { opponentOnline: isOnline(game?.id, opp), claimInMs: at == null ? null : Math.max(0, at - now()) };
+  }
+
+  async function presence(gameId) {
+    const game = await store.get(gameId).catch(() => null);
+    for (const w of watchers.get(gameId) ?? []) send(w.ws, { type: 'presence', ...presenceFor(game, w.seat) });
   }
 
   // A signed-in player: 'online', 'busy' (any of their tabs is in a game)
@@ -51,7 +69,7 @@ export function createHub({ store, auth, isAllowedOrigin, now = Date.now }) {
   // Pushes each watching seat its own view of `game`.
   function broadcast(game) {
     for (const w of watchers.get(game.id) ?? []) {
-      send(w.ws, { type: 'game', game: seatView(game, w.seat, now()), opponentOnline: isOnline(game.id, w.seat === 1 ? 2 : 1) });
+      send(w.ws, { type: 'game', game: seatView(game, w.seat, now()), ...presenceFor(game, w.seat) });
     }
   }
 
@@ -101,7 +119,8 @@ export function createHub({ store, auth, isAllowedOrigin, now = Date.now }) {
         watching = { ws, seat, gameId: game.id };
         if (!watchers.has(game.id)) watchers.set(game.id, new Set());
         watchers.get(game.id).add(watching);
-        send(ws, { type: 'game', game: seatView(game, seat, now()), opponentOnline: isOnline(game.id, seat === 1 ? 2 : 1) });
+        leftAt.delete(`${game.id}:${seat}`);
+        send(ws, { type: 'game', game: seatView(game, seat, now()), ...presenceFor(game, seat) });
         presence(game.id);
       } catch (err) {
         console.error('[mp socket] watch failed:', err.message);
@@ -120,6 +139,7 @@ export function createHub({ store, auth, isAllowedOrigin, now = Date.now }) {
       if (!watching) return;
       const set = watchers.get(watching.gameId);
       set?.delete(watching);
+      if (!isOnline(watching.gameId, watching.seat)) leftAt.set(`${watching.gameId}:${watching.seat}`, now());
       if (set && set.size === 0) watchers.delete(watching.gameId);
       else presence(watching.gameId);
     });
@@ -154,5 +174,5 @@ export function createHub({ store, auth, isAllowedOrigin, now = Date.now }) {
     wss.close();
   }
 
-  return { attach, broadcast, isOnline, userStatus, sendToUser, close };
+  return { attach, broadcast, isOnline, awaySince, presenceFor, userStatus, sendToUser, close };
 }

@@ -5,7 +5,7 @@
 const DAY = 24 * 60 * 60 * 1000;
 // Games that ended early (resigned, lost on time) would drag the average
 // score down without saying anything about how well you play.
-const countsForAverage = (g) => g.endReason !== 'resigned' && g.endReason !== 'timeout';
+const countsForAverage = (g) => !['resigned', 'abandoned', 'timeout'].includes(g.endReason);
 
 const avg = (nums) => (nums.length ? Math.round(nums.reduce((a, b) => a + b, 0) / nums.length) : null);
 const pct = (wins, games) => (games ? Math.round((wins / games) * 100) : null);
