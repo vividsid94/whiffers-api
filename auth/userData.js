@@ -10,7 +10,7 @@
 //   settings: { theme: 'light'|'dark', soundMuted: boolean }
 //   streak:   { win: number }
 //   hwr:      { best: number, exhibits: { [id]: { at: ISO, seen: boolean } } }
-//   social:   { showOnline: boolean, allowChallenges: boolean, blocked: [userId] }
+//   social:   { showOnline, allowChallenges, challengesFrom, requestsFrom, blocked: [userId] }
 //             (direct challenges, mp/challenges.js) - changed only through
 //             its own routes, never by a device's saved-progress sync
 
@@ -59,13 +59,23 @@ export function cleanData(input) {
   return out;
 }
 
-export const DEFAULT_SOCIAL = { showOnline: true, allowChallenges: true, blocked: [] };
+// challengesFrom: who may challenge you - 'all' (friends and people you've
+//   played), 'friends', or 'nobody'. allowChallenges is the older on/off
+//   switch, kept in step ('nobody' = off) for older clients.
+// requestsFrom: who may send you friend requests - 'anyone', 'played'
+//   (people you've played), or 'nobody'.
+export const CHALLENGES_FROM = ['all', 'friends', 'nobody'];
+export const REQUESTS_FROM = ['anyone', 'played', 'nobody'];
+export const DEFAULT_SOCIAL = { showOnline: true, allowChallenges: true, challengesFrom: 'all', requestsFrom: 'anyone', blocked: [] };
 
 export function cleanSocial(input) {
   const s = isObj(input) ? input : {};
+  const challengesFrom = CHALLENGES_FROM.includes(s.challengesFrom) ? s.challengesFrom : s.allowChallenges === false ? 'nobody' : 'all';
   return {
     showOnline: s.showOnline !== false,
-    allowChallenges: s.allowChallenges !== false,
+    allowChallenges: challengesFrom !== 'nobody',
+    challengesFrom,
+    requestsFrom: REQUESTS_FROM.includes(s.requestsFrom) ? s.requestsFrom : 'anyone',
     blocked: Array.isArray(s.blocked) ? [...new Set(s.blocked.filter((id) => typeof id === 'string' && id.length <= 100))].slice(0, 500) : [],
   };
 }

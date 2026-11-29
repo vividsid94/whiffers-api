@@ -22,6 +22,13 @@
 //   POST /mp/challenges/:id/decline
 //   POST /mp/challenges/:id/cancel   (the challenger)
 //
+// Friends (auth/friends.js) - signed-in players only:
+//   GET  /mp/friends                 { friends, incoming, outgoing }
+//   GET  /mp/friends/:username       { relation: 'none'|'sent'|'received'|'friends' }
+//   POST /mp/friends/request         { username } -> { relation }
+//   POST /mp/friends/accept          { username } -> { relation }
+//   POST /mp/friends/remove          { username }  (decline, cancel or unfriend)
+//
 // Who you are: the seat token you got when creating/joining (X-Seat-Token
 // header), or - for signed-in players - your session, so you can pick a game
 // back up on another device. Signed-in players play as their username;
@@ -45,8 +52,9 @@ import {
 import { flagTime } from './clock.js';
 import { createHub } from './hub.js';
 import { saveFinished, GUEST_NAME } from '../games/archive.js';
-import { readSocial, writeSocial } from '../auth/userData.js';
-import { createChallengeBook, challengeView, opponentsOf, peopleFor, visibleStatus } from './challenges.js';
+import { readSocial, writeSocial, CHALLENGES_FROM, REQUESTS_FROM } from '../auth/userData.js';
+import { friendshipOf, friendshipsFor, relation, requestFriend, acceptFriend, declineFriend, removeFriendship } from '../auth/friends.js';
+import { createChallengeBook, challengeView, opponentsOf, peopleFor, visibleStatus, mayChallenge } from './challenges.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const CODE_RE = /^[A-Z0-9]{8}$/;
@@ -405,7 +413,7 @@ export function createMultiplayer({ store, auth, isAllowedOrigin, archive = null
       const u = await ctx.adapter.findOne({ model: 'user', where: [{ field: 'id', value: id }] });
       if (u?.username) blocked.push(publicUser(u).username);
     }
-    return { showOnline: social.showOnline, allowChallenges: social.allowChallenges, blocked };
+    return { showOnline: social.showOnline, allowChallenges: social.allowChallenges, challengesFrom: social.challengesFrom, requestsFrom: social.requestsFrom, blocked };
   }
 
   router.get('/social', moveLimiter, async (req, res, next) => {
@@ -416,7 +424,12 @@ export function createMultiplayer({ store, auth, isAllowedOrigin, archive = null
       const self = await me(req);
       const updated = { ...(await readSocial(auth, self.id)) };
       if (typeof req.body?.showOnline === 'boolean') updated.showOnline = req.body.showOnline;
-      if (typeof req.body?.allowChallenges === 'boolean') updated.allowChallenges = req.body.allowChallenges;
+      if (typeof req.body?.allowChallenges === 'boolean') {
+        updated.challengesFrom = req.body.allowChallenges ? (updated.challengesFrom === 'nobody' ? 'all' : updated.challengesFrom) : 'nobody';
+      }
+      if (CHALLENGES_FROM.includes(req.body?.challengesFrom)) updated.challengesFrom = req.body.challengesFrom;
+      if (REQUESTS_FROM.includes(req.body?.requestsFrom)) updated.requestsFrom = req.body.requestsFrom;
+      updated.allowChallenges = updated.challengesFrom !== 'nobody';
       res.json(await socialView(await writeSocial(auth, self.id, updated)));
     } catch (err) { next(err); }
   });
@@ -427,7 +440,12 @@ export function createMultiplayer({ store, auth, isAllowedOrigin, archive = null
       if (!target || target.id === self.id) throw new HttpError(404, { error: 'player_not_found' });
       const current = await readSocial(auth, self.id);
       const blocked = new Set(current.blocked);
-      if (req.body?.blocked === false) blocked.delete(target.id); else blocked.add(target.id);
+      if (req.body?.blocked === false) blocked.delete(target.id);
+      else {
+        blocked.add(target.id);
+        // Blocking ends a friendship or request too (silently).
+        await removeFriendship(auth, self.id, target.id);
+      }
       res.json(await socialView(await writeSocial(auth, self.id, { ...current, blocked: [...blocked] })));
     } catch (err) { next(err); }
   });
@@ -453,9 +471,10 @@ export function createMultiplayer({ store, auth, isAllowedOrigin, archive = null
       if (book.outgoing(self.id)) throw new HttpError(409, { error: 'already_challenging', reason: 'You already have a challenge waiting' });
       if (book.cooling(self.id, target.id)) throw new HttpError(429, { error: 'too_soon', reason: 'Give them a minute before asking again' });
       const played = (await opponentsOf(archive, self.id)).some((p) => p.userId === target.id);
-      if (!played) throw new HttpError(403, { error: 'not_played', reason: 'You can challenge people once you have played them' });
+      const friend = relation(await friendshipOf(auth, self.id, target.id), self.id) === 'friends';
+      if (!played && !friend) throw new HttpError(403, { error: 'not_played', reason: 'You can challenge friends and people you have played' });
       const theirs = await readSocial(auth, target.id);
-      if (!theirs.allowChallenges || theirs.blocked.includes(self.id) || (await visibleStatus(auth, hub, target.id)) !== 'online') throw unavailable();
+      if (!mayChallenge(theirs, { friend, played }) || theirs.blocked.includes(self.id) || (await visibleStatus(auth, hub, target.id)) !== 'online') throw unavailable();
       const c = book.add({ fromId: self.id, fromName: self.name, toId: target.id, toName: publicUser(target).username, settings });
       hub.sendToUser(target.id, { type: 'challenge', challenge: challengeView(c) });
       res.status(201).json({ challenge: challengeView(c) });
@@ -503,6 +522,99 @@ export function createMultiplayer({ store, auth, isAllowedOrigin, archive = null
       hub.sendToUser(c.toId, { type: 'challenge-cancelled', id: c.id });
       hub.sendToUser(c.fromId, { type: 'challenge-ended', id: c.id, reason: 'cancelled' });
       res.json({ ok: true });
+    } catch (err) { next(err); }
+  });
+
+  // --- Friends -----------------------------------------------------------------
+
+  const friendLimiter = limiter(60 * 60 * 1000, 60);
+  const nameOf = async (id) => {
+    const ctx = await auth.$context;
+    const u = await ctx.adapter.findOne({ model: 'user', where: [{ field: 'id', value: id }] });
+    return u?.username ? publicUser(u).username : null;
+  };
+  // Whether a request from `fromId` reaches `toId` at all. One that doesn't
+  // (blocked, or their settings say no) is still saved, so it looks "sent"
+  // to the asker like any other - they're never told.
+  async function requestReaches(fromId, toId) {
+    const theirs = await readSocial(auth, toId);
+    if (theirs.blocked.includes(fromId) || theirs.requestsFrom === 'nobody') return false;
+    if (theirs.requestsFrom === 'played') return (await opponentsOf(archive, toId)).some((p) => p.userId === fromId);
+    return true;
+  }
+
+  router.get('/friends', moveLimiter, async (req, res, next) => {
+    try {
+      const self = await me(req);
+      const played = new Set((await opponentsOf(archive, self.id)).map((p) => p.userId));
+      const out = { friends: [], incoming: [], outgoing: [] };
+      for (const f of await friendshipsFor(auth, self.id)) {
+        const name = await nameOf(f.otherId);
+        if (!name) continue;
+        const entry = { username: name.toLowerCase(), name, at: f.at, played: played.has(f.otherId) };
+        if (f.relation === 'friends') out.friends.push(entry);
+        else if (f.relation === 'sent') out.outgoing.push(entry);
+        else if (f.relation === 'received' && await requestReaches(f.otherId, self.id)) out.incoming.push(entry);
+      }
+      for (const list of Object.values(out)) list.sort((a, b) => b.at - a.at);
+      res.json(out);
+    } catch (err) { next(err); }
+  });
+
+  router.get('/friends/:username', moveLimiter, async (req, res, next) => {
+    try {
+      const self = await me(req);
+      const target = await userByName(req.params.username);
+      if (!target || target.id === self.id) throw new HttpError(404, { error: 'player_not_found' });
+      let rel = relation(await friendshipOf(auth, self.id, target.id), self.id);
+      // A request they can't see doesn't show as one to answer either.
+      if (rel === 'received' && !(await requestReaches(target.id, self.id))) rel = 'none';
+      res.json({ relation: rel });
+    } catch (err) { next(err); }
+  });
+
+  router.post('/friends/request', friendLimiter, async (req, res, next) => {
+    try {
+      const self = await me(req);
+      const target = await userByName(req.body?.username);
+      if (!target || target.id === self.id) throw new HttpError(404, { error: 'player_not_found', reason: 'No player with that username' });
+      const before = relation(await friendshipOf(auth, self.id, target.id), self.id);
+      let rel;
+      try { rel = await requestFriend(auth, self.id, target.id); } catch (err) {
+        if (err.code === 'too_many_requests') throw new HttpError(429, { error: 'too_many_requests', reason: 'You have a lot of requests waiting. Cancel some first.' });
+        throw err;
+      }
+      if (rel === 'friends' && before === 'received') hub.sendToUser(target.id, { type: 'friends-changed' });
+      else if (rel === 'sent' && before === 'none' && await requestReaches(self.id, target.id)) hub.sendToUser(target.id, { type: 'friends-changed' });
+      res.json({ relation: rel });
+    } catch (err) { next(err); }
+  });
+
+  router.post('/friends/accept', moveLimiter, async (req, res, next) => {
+    try {
+      const self = await me(req);
+      const target = await userByName(req.body?.username);
+      if (!target || target.id === self.id) throw new HttpError(404, { error: 'player_not_found' });
+      const rel = (await requestReaches(target.id, self.id)) ? await acceptFriend(auth, self.id, target.id) : 'none';
+      if (rel === 'friends') hub.sendToUser(target.id, { type: 'friends-changed' });
+      hub.sendToUser(self.id, { type: 'friends-changed' }); // your other tabs
+      res.json({ relation: rel });
+    } catch (err) { next(err); }
+  });
+
+  // Not announced to the other player.
+  router.post('/friends/remove', moveLimiter, async (req, res, next) => {
+    try {
+      const self = await me(req);
+      const target = await userByName(req.body?.username);
+      if (!target || target.id === self.id) throw new HttpError(404, { error: 'player_not_found' });
+      // Their request to you is declined (they still see it as sent);
+      // anything else - your own request, a friendship - is removed.
+      const rel = relation(await friendshipOf(auth, self.id, target.id), self.id);
+      if (rel === 'received') await declineFriend(auth, self.id, target.id);
+      else if (rel !== 'none') await removeFriendship(auth, self.id, target.id);
+      hub.sendToUser(self.id, { type: 'friends-changed' }); // your other tabs
+      res.json({ relation: 'none' });
     } catch (err) { next(err); }
   });
 

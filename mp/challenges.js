@@ -1,6 +1,6 @@
 // Direct challenges (design/__challenges.html in the frontend repo): a
-// signed-in player challenges someone they've already finished a game with,
-// who's online right now; the other player gets a popup and has 60 seconds
+// signed-in player challenges a friend (auth/friends.js) or someone they've
+// already finished a game with, who's online right now; the other player gets a popup and has 60 seconds
 // to accept. Accepting starts an ordinary friend game (routes.js).
 //
 // Who's online comes from the socket hub's lobby (hub.js); who you've
@@ -11,6 +11,7 @@
 
 import crypto from 'crypto';
 import { readSocial } from '../auth/userData.js';
+import { friendshipsFor } from '../auth/friends.js';
 import { publicUser } from '../auth/mount.js';
 
 export const CHALLENGE_TTL_MS = 60_000;
@@ -43,31 +44,47 @@ export async function visibleStatus(auth, hub, userId) {
   return social.showOnline ? status : 'offline';
 }
 
-// The list on the setup screen and homepage: everyone you've played, their
-// current username, whether they're online, and whether you could
-// challenge them right now.
+// Whether someone's settings let this player challenge them.
+export function mayChallenge(theirs, { friend, played }) {
+  if (theirs.challengesFrom === 'nobody') return false;
+  if (theirs.challengesFrom === 'friends') return friend;
+  return friend || played;
+}
+
+// The list on the setup screen, homepage and avatar menu: your friends and
+// everyone you've played, their current username, whether they're online,
+// and whether you could challenge them right now. Friends come first.
 export async function peopleFor({ auth, archive, hub, book, userId }) {
   const ctx = await auth.$context;
   const out = [];
-  for (const p of await opponentsOf(archive, userId)) {
+  const played = await opponentsOf(archive, userId);
+  const friends = new Map((await friendshipsFor(auth, userId)).filter((f) => f.relation === 'friends').map((f) => [f.otherId, f.at]));
+  const everyone = [...played];
+  for (const id of friends.keys()) {
+    if (!played.some((p) => p.userId === id)) everyone.push({ userId: id, wins: 0, losses: 0, draws: 0, games: 0, lastPlayedAt: null });
+  }
+  for (const p of everyone) {
     const user = await ctx.adapter.findOne({ model: 'user', where: [{ field: 'id', value: p.userId }] });
     if (!user?.username) continue; // account gone
     const status = await visibleStatus(auth, hub, p.userId);
     const theirs = await readSocial(auth, p.userId);
     const blocked = theirs.blocked.includes(userId);
     const name = publicUser(user).username;
+    const friend = friends.has(p.userId);
     out.push({
       username: name.toLowerCase(),
       name,
+      friend,
+      friendsSince: friend ? friends.get(p.userId) : null,
       wins: p.wins, losses: p.losses, draws: p.draws, games: p.games,
       lastPlayedAt: p.lastPlayedAt,
       status,
       // Shown as online but not challengeable looks the same to you as
       // "they're busy" - nobody learns they've been blocked.
-      canChallenge: status === 'online' && theirs.allowChallenges && !blocked && !book.cooling(userId, p.userId),
+      canChallenge: status === 'online' && mayChallenge(theirs, { friend, played: p.games > 0 }) && !blocked && !book.cooling(userId, p.userId),
     });
   }
-  return out;
+  return out.sort((a, b) => (b.friend - a.friend) || ((b.lastPlayedAt ?? 0) - (a.lastPlayedAt ?? 0)));
 }
 
 // Pending challenges and cooldowns.

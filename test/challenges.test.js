@@ -20,15 +20,27 @@ const USERS = {
 
 function fakeAuth() {
   const userData = new Map();
+  let friendships = [];
+  const matches = (row, where) => where.every(({ field, value }) => row[field] === value);
   const adapter = {
     async findOne({ model, where }) {
       const { field, value } = where[0];
       if (model === 'user') return Object.values(USERS).find((u) => u[field] === value) ?? null;
       if (model === 'userData') return userData.get(value) ?? null;
+      if (model === 'friendship') return friendships.find((r) => matches(r, where)) ?? null;
       return null;
     },
-    async create({ model, data }) { if (model === 'userData') userData.set(data.userId, data); return data; },
-    async update({ model, where, update }) { if (model === 'userData') userData.set(where[0].value, { ...userData.get(where[0].value), ...update }); },
+    async findMany({ model, where }) { return model === 'friendship' ? friendships.filter((r) => matches(r, where)) : []; },
+    async create({ model, data }) {
+      if (model === 'userData') userData.set(data.userId, data);
+      if (model === 'friendship') friendships.push({ ...data });
+      return data;
+    },
+    async update({ model, where, update }) {
+      if (model === 'userData') userData.set(where[0].value, { ...userData.get(where[0].value), ...update });
+      if (model === 'friendship') friendships = friendships.map((r) => (matches(r, where) ? { ...r, ...update } : r));
+    },
+    async delete({ model, where }) { if (model === 'friendship') friendships = friendships.filter((r) => !matches(r, where)); },
   };
   return {
     api: { getSession: async ({ headers }) => { const u = USERS[headers.get('x-test-user')]; return u ? { user: u } : null; } },
@@ -194,7 +206,7 @@ test('hiding, turning challenges off, and blocking all look like "unavailable"',
     const bobSees = () => call(srv.base, 'GET', '/mp/people', { user: 'u-alice' }).then((r) => r.body.people[0]);
 
     // Hidden: shown offline, can't be challenged.
-    assert.deepEqual((await call(srv.base, 'POST', '/mp/social', { user: 'u-bob', body: { showOnline: false } })).body, { showOnline: false, allowChallenges: true, blocked: [] });
+    assert.deepEqual((await call(srv.base, 'POST', '/mp/social', { user: 'u-bob', body: { showOnline: false } })).body, { showOnline: false, allowChallenges: true, challengesFrom: 'all', requestsFrom: 'anyone', blocked: [] });
     assert.equal((await bobSees()).status, 'offline');
     assert.equal((await challenge()).body.error, 'unavailable');
 
@@ -219,8 +231,125 @@ test('hiding, turning challenges off, and blocking all look like "unavailable"',
 
 test('a device syncing saved progress cannot change the social settings', async () => {
   const { mergeData } = await import('../auth/userData.js');
-  const stored = { v: 1, social: { showOnline: false, allowChallenges: true, blocked: ['u-x'] } };
+  const stored = { v: 1, social: { showOnline: false, allowChallenges: true, challengesFrom: 'all', requestsFrom: 'anyone', blocked: ['u-x'] } };
   const merged = mergeData(stored, { settings: { theme: 'dark' }, social: { showOnline: true, blocked: [] } });
   assert.deepEqual(merged.social, stored.social);
   assert.equal(merged.settings.theme, 'dark');
+});
+
+// --- Friends ------------------------------------------------------------------
+
+const friends = (srv, user) => call(srv.base, 'GET', '/mp/friends', { user }).then((r) => r.body);
+const ask = (srv, user, username) => call(srv.base, 'POST', '/mp/friends/request', { user, body: { username } });
+
+test('a friend request, accepted, makes two strangers friends who can challenge each other', async () => {
+  const srv = await startServer();
+  try {
+    const carol = await srv.lobby('u-carol');
+    // Alice and Carol have never played: no challenge yet.
+    assert.equal((await call(srv.base, 'POST', '/mp/challenges', { user: 'u-alice', body: { username: 'carol', settings: SETTINGS } })).status, 403);
+
+    assert.equal((await ask(srv, 'u-alice', 'Carol')).body.relation, 'sent');
+    await until(() => carol.messages.some((m) => m.type === 'friends-changed'));
+    assert.deepEqual((await friends(srv, 'u-alice')).outgoing.map((f) => f.name), ['Carol']);
+    assert.deepEqual((await friends(srv, 'u-carol')).incoming.map((f) => [f.name, f.played]), [['Alice', false]]);
+    assert.equal((await call(srv.base, 'GET', '/mp/friends/alice', { user: 'u-carol' })).body.relation, 'received');
+    // Asking twice is harmless.
+    assert.equal((await ask(srv, 'u-alice', 'carol')).body.relation, 'sent');
+
+    const alice = await srv.lobby('u-alice');
+    assert.equal((await call(srv.base, 'POST', '/mp/friends/accept', { user: 'u-carol', body: { username: 'alice' } })).body.relation, 'friends');
+    await until(() => alice.messages.some((m) => m.type === 'friends-changed'));
+    assert.deepEqual((await friends(srv, 'u-alice')).friends.map((f) => f.name), ['Carol']);
+
+    // Friends show in the people list (never played) and can be challenged.
+    const people = (await call(srv.base, 'GET', '/mp/people', { user: 'u-alice' })).body.people;
+    assert.deepEqual(people.map((p) => [p.name, p.friend, p.games, p.status, p.canChallenge]), [['Carol', true, 0, 'online', true]]);
+    assert.equal((await call(srv.base, 'POST', '/mp/challenges', { user: 'u-alice', body: { username: 'carol', settings: SETTINGS } })).status, 201);
+  } finally { srv.close(); }
+});
+
+test('asking someone who already asked you makes you friends', async () => {
+  const srv = await startServer();
+  try {
+    await ask(srv, 'u-alice', 'bob');
+    assert.equal((await ask(srv, 'u-bob', 'alice')).body.relation, 'friends');
+    assert.equal((await friends(srv, 'u-alice')).friends.length, 1);
+  } finally { srv.close(); }
+});
+
+test('declining, cancelling and unfriending are silent; blocking ends a friendship', async () => {
+  const srv = await startServer();
+  try {
+    // Declined: Alice still sees "sent", Carol sees nothing.
+    await ask(srv, 'u-alice', 'carol');
+    await call(srv.base, 'POST', '/mp/friends/remove', { user: 'u-carol', body: { username: 'alice' } });
+    assert.equal((await friends(srv, 'u-carol')).incoming.length, 0);
+    assert.deepEqual((await friends(srv, 'u-alice')).outgoing.map((f) => f.name), ['Carol']);
+    assert.equal((await call(srv.base, 'GET', '/mp/friends/carol', { user: 'u-alice' })).body.relation, 'sent');
+    assert.equal((await ask(srv, 'u-alice', 'carol')).body.relation, 'sent');
+    assert.equal((await friends(srv, 'u-carol')).incoming.length, 0);
+    // If Carol changes her mind and asks Alice, they're friends.
+    assert.equal((await ask(srv, 'u-carol', 'alice')).body.relation, 'friends');
+    await call(srv.base, 'POST', '/mp/friends/remove', { user: 'u-carol', body: { username: 'alice' } });
+    assert.equal((await friends(srv, 'u-alice')).friends.length, 0);
+    // Asked again, then cancelled by Alice.
+    await ask(srv, 'u-alice', 'carol');
+    await call(srv.base, 'POST', '/mp/friends/remove', { user: 'u-alice', body: { username: 'carol' } });
+    assert.equal((await friends(srv, 'u-carol')).incoming.length, 0);
+
+    // Friends, then Carol blocks Alice: not friends any more.
+    await ask(srv, 'u-alice', 'carol');
+    await call(srv.base, 'POST', '/mp/friends/accept', { user: 'u-carol', body: { username: 'alice' } });
+    await call(srv.base, 'POST', '/mp/social/block', { user: 'u-carol', body: { username: 'alice', blocked: true } });
+    assert.equal((await friends(srv, 'u-alice')).friends.length, 0);
+    // A blocked player's new request looks sent but never arrives.
+    assert.equal((await ask(srv, 'u-alice', 'carol')).body.relation, 'sent');
+    assert.equal((await friends(srv, 'u-carol')).incoming.length, 0);
+    assert.equal((await call(srv.base, 'GET', '/mp/friends/alice', { user: 'u-carol' })).body.relation, 'none');
+  } finally { srv.close(); }
+});
+
+test('"requests from" and "challenges from" settings', async () => {
+  const srv = await startServer();
+  try {
+    // Carol takes requests only from people she's played: Alice's never arrives.
+    await call(srv.base, 'POST', '/mp/social', { user: 'u-carol', body: { requestsFrom: 'played' } });
+    await ask(srv, 'u-alice', 'carol');
+    assert.equal((await friends(srv, 'u-carol')).incoming.length, 0);
+
+    // Bob (played with Alice) takes challenges from friends only.
+    await playedBefore(srv);
+    await srv.lobby('u-bob');
+    const social = await call(srv.base, 'POST', '/mp/social', { user: 'u-bob', body: { challengesFrom: 'friends' } });
+    assert.equal(social.body.challengesFrom, 'friends');
+    assert.equal(social.body.allowChallenges, true);
+    assert.equal((await call(srv.base, 'GET', '/mp/people', { user: 'u-alice' })).body.people[0].canChallenge, false);
+    assert.equal((await call(srv.base, 'POST', '/mp/challenges', { user: 'u-alice', body: { username: 'bob', settings: SETTINGS } })).body.error, 'unavailable');
+    // ...until they're friends.
+    await ask(srv, 'u-alice', 'bob');
+    await call(srv.base, 'POST', '/mp/friends/accept', { user: 'u-bob', body: { username: 'alice' } });
+    assert.equal((await call(srv.base, 'GET', '/mp/people', { user: 'u-alice' })).body.people[0].canChallenge, true);
+
+    // The old on/off switch still maps onto it.
+    assert.equal((await call(srv.base, 'POST', '/mp/social', { user: 'u-bob', body: { allowChallenges: false } })).body.challengesFrom, 'nobody');
+  } finally { srv.close(); }
+});
+
+test('friend requests: unknown players, yourself, and the pending limit', async () => {
+  const { requestFriend, MAX_PENDING_OUT, REQUEST_TTL_MS, friendshipsFor } = await import('../auth/friends.js');
+  const srv = await startServer();
+  try {
+    assert.equal((await ask(srv, 'u-alice', 'nobody_here')).status, 404);
+    assert.equal((await ask(srv, 'u-alice', 'alice')).status, 404);
+    assert.equal((await call(srv.base, 'GET', '/mp/friends', {})).status, 401);
+  } finally { srv.close(); }
+
+  // Straight against the store: the cap, and lapsed requests.
+  const auth = fakeAuth();
+  for (let i = 0; i < MAX_PENDING_OUT; i++) await requestFriend(auth, 'u-me', `u-${i}`, 1000);
+  await assert.rejects(requestFriend(auth, 'u-me', 'u-one-more', 1000), /too_many_requests/);
+  // Thirty days on, they've all lapsed.
+  assert.equal((await friendshipsFor(auth, 'u-me', 1000 + REQUEST_TTL_MS + 1)).length, 0);
+  assert.equal(await requestFriend(auth, 'u-me', 'u-one-more', 1000 + REQUEST_TTL_MS + 1), 'sent');
 });

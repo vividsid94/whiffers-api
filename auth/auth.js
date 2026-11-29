@@ -13,6 +13,7 @@ import { betterAuth } from 'better-auth';
 import { magicLink, username } from 'better-auth/plugins';
 import { sendSignInEmail } from './email.js';
 import { userDataPlugin } from './userData.js';
+import { friendsPlugin } from './friends.js';
 
 const DAY = 60 * 60 * 24;
 
@@ -90,6 +91,7 @@ export function createAuth({ database, env = process.env }) {
         sendMagicLink: async ({ email, url }) => sendSignInEmail({ to: email, url, env }),
       }),
       userDataPlugin(),
+      friendsPlugin(),
     ],
 
     rateLimit: {
