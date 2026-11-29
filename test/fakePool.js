@@ -16,6 +16,7 @@ export function createFakePool() {
           id, token_hash: tokenHash, mode, lexicon, opponent_id: opponentId, daily_date: dailyDate,
           engine_version: engineVersion, state: jsonClone(state), version: 0, status: 'active',
           last_client_move_id: null, last_response: null, user_id: userId, user_name: userName,
+          updated_at: Date.now(),
         });
         return { rows: [], rowCount: 1 };
       }
@@ -30,6 +31,7 @@ export function createFakePool() {
         row.state = jsonClone(state);
         row.version += 1;
         row.status = status;
+        row.updated_at = Date.now();
         if (clientMoveId != null) row.last_client_move_id = clientMoveId;
         if (response != null) row.last_response = jsonClone(response);
         return { rows: [{ version: row.version }], rowCount: 1 };
@@ -42,6 +44,16 @@ export function createFakePool() {
           row.last_response = jsonClone(response);
         }
         return { rows: [], rowCount: 1 };
+      }
+      if (s.startsWith('SELECT id, state, version, user_id, user_name FROM games')) {
+        const [idleMinutes, limit] = params;
+        const cutoff = Date.now() - idleMinutes * 60_000;
+        const idle = [...rows.values()]
+          .filter((r) => r.status === 'active' && r.user_id != null && r.updated_at < cutoff)
+          .sort((a, b) => a.updated_at - b.updated_at)
+          .slice(0, limit)
+          .map((r) => ({ id: r.id, state: jsonClone(r.state), version: r.version, user_id: r.user_id, user_name: r.user_name }));
+        return { rows: idle };
       }
       throw new Error(`fakePool: unexpected query: ${s.slice(0, 60)}`);
     },

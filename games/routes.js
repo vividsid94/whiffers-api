@@ -32,8 +32,8 @@ import { runBotTurn, summarizeBotMove, BotUnavailableError } from './bot.js';
 import { classicDeal, dailyDeal, isDailyAvailable, isPlayableDailyDate } from './daily.js';
 import { isValidWord, SUPPORTED_GAME_LEXICONS } from './dictionary.js';
 import { insertGame, loadGame, saveGame } from './repo.js';
-import { saveFinished } from './archive.js';
 import { markCheese } from './cheese.js';
+import { archiveBotGame } from './abandoned.js';
 import { getRequestUser, publicUser } from '../auth/mount.js';
 import { isAuthOrigin } from '../auth/auth.js';
 import { OPPONENTS, DEFAULT_OPPONENT_ID } from '../rules/opponents.js';
@@ -200,22 +200,8 @@ export function createGamesRouter(pool, { auth = null, archive = null } = {}) {
   // A game that just ended, with a signed-in player: save it to their
   // account. Never holds up the answer to the player.
   function archiveIfEnded(row, before, after) {
-    if (!archive || !row.user_id || before.ended || !after.ended) return;
-    const botName = OPPONENTS.find(o => o.id === after.opponentId)?.name ?? 'Wally';
-    saveFinished(archive, {
-      id: row.id,
-      source: 'bot',
-      mode: after.mode,
-      lexicon: after.lexicon,
-      dailyDate: after.dailyDate ?? null,
-      seats: {
-        1: { userId: row.user_id, name: row.user_name, guest: false, botId: null },
-        2: { userId: null, name: botName, guest: false, botId: after.opponentId },
-      },
-      settings: null,
-      state: after,
-      endedAt: Date.now(),
-    });
+    if (before.ended) return;
+    archiveBotGame(archive, row, after);
   }
 // "Simple" requests (no CORS preflight, so one round trip fewer): the
 // browser sends JSON labelled text/plain, with the game's key inside the
@@ -423,7 +409,10 @@ export function createGamesRouter(pool, { auth = null, archive = null } = {}) {
       }
       // reason 'timeout': the player's clock ran out (the browser runs the
       // clock in games against a bot) - recorded as a loss on time.
+      // reason 'abandoned': they started another game mid-game - "Left the
+      // game" (games/abandoned.js).
       if (req.body?.reason === 'timeout') ended = { ...ended, endReason: 'timeout' };
+      if (req.body?.reason === 'abandoned') ended = { ...ended, endReason: 'abandoned' };
       const newVersion = await saveGame(pool, row.id, row.version, ended);
       if (newVersion === null) throw new HttpError(409, { error: 'version_conflict' });
       archiveIfEnded(row, row.state, ended);

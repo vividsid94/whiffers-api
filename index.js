@@ -12,6 +12,7 @@ import { createMultiplayer } from './mp/routes.js';
 import { createPgStore, ensureMultiplayerSchema } from './mp/store.js';
 import { createPgArchive, ensureArchiveSchema } from './games/archive.js';
 import { ensureGamesSchema, cleanupGames } from './games/repo.js';
+import { finishAbandonedGames } from './games/abandoned.js';
 import { preloadDictionaries } from './games/dictionary.js';
 import { createAuth } from './auth/auth.js';
 import { mountAuth, isAuthPath, ensureAuthSchema } from './auth/mount.js';
@@ -1316,6 +1317,13 @@ const runGameCleanup = () => cleanupGames(pool)
   .catch((err) => console.error('Game cleanup failed:', err.message));
 runGameCleanup();
 setInterval(runGameCleanup, 24 * 60 * 60 * 1000).unref();
+// Games against a bot that a signed-in player walked away from count as
+// losses ("Left the game"), so leaving can't dodge one (games/abandoned.js).
+const runAbandonedSweep = () => finishAbandonedGames(pool, archive)
+  .then((n) => { if (n) console.log(`Finished ${n} abandoned games`); })
+  .catch((err) => console.error('Abandoned-game sweep failed:', err.message));
+runAbandonedSweep();
+setInterval(runAbandonedSweep, 10 * 60 * 1000).unref();
 try { await ensureMultiplayerSchema(pool); await multiplayer.resumeTimers(); } catch (err) { console.error('Multiplayer setup failed:', err.message); }
 try { await ensureArchiveSchema(pool); } catch (err) { console.error('Saved-games setup failed:', err.message); }
 const server = app.listen(PORT, () => console.log(`cross-tables-api listening on :${PORT}`));
