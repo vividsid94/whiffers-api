@@ -29,6 +29,8 @@ export function createFakePool() {
         const row = rows.get(id);
         if (!row || row.version !== expected) return { rows: [], rowCount: 0 };
         row.state = jsonClone(state);
+        // Like the real UPDATE: a cheese mark already stored is kept.
+        if (row.cheeseKept) row.state.cheese = { ...row.cheeseKept, ...(row.state.cheese ?? {}) };
         row.version += 1;
         row.status = status;
         row.updated_at = Date.now();
@@ -43,6 +45,13 @@ export function createFakePool() {
           row.last_client_move_id = clientMoveId;
           row.last_response = jsonClone(response);
         }
+        return { rows: [], rowCount: 1 };
+      }
+      if (s.startsWith('UPDATE games SET state = jsonb_set(state')) {
+        const row = rows.get(params[0]);
+        if (!row || row.status !== 'active') return { rows: [], rowCount: 0 };
+        row.state = { ...row.state, cheese: { ...(row.state.cheese ?? {}), 1: true } };
+        row.cheeseKept = row.state.cheese;
         return { rows: [], rowCount: 1 };
       }
       if (s.startsWith('SELECT id, state, version, user_id, user_name FROM games')) {

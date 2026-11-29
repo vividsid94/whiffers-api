@@ -31,7 +31,7 @@ import { toClientSnapshot } from './view.js';
 import { runBotTurn, summarizeBotMove, BotUnavailableError } from './bot.js';
 import { classicDeal, dailyDeal, isDailyAvailable, isPlayableDailyDate } from './daily.js';
 import { isValidWord, SUPPORTED_GAME_LEXICONS } from './dictionary.js';
-import { insertGame, loadGame, saveGame } from './repo.js';
+import { insertGame, loadGame, saveGame, markGameCheese } from './repo.js';
 import { markCheese } from './cheese.js';
 import { archiveBotGame } from './abandoned.js';
 import { getRequestUser, publicUser } from '../auth/mount.js';
@@ -426,13 +426,10 @@ export function createGamesRouter(pool, { auth = null, archive = null } = {}) {
   // the game is cheese. Nothing happens once it's over.
   router.post('/:id/cheese', moveLimiter, async (req, res, next) => {
     try {
-      for (let attempt = 0; attempt < 3; attempt++) {
-        const row = await loadOwnedGame(pool, req);
-        const marked = markCheese(row.state, 1);
-        if (marked === row.state) return res.json({ cheese: !!row.state.cheese?.[1] });
-        if ((await saveGame(pool, row.id, row.version, marked)) !== null) return res.json({ cheese: true });
-      }
-      throw new HttpError(409, { error: 'version_conflict' });
+      const row = await loadOwnedGame(pool, req);
+      if (markCheese(row.state, 1) === row.state) return res.json({ cheese: !!row.state.cheese?.[1] });
+      // No version bump - see markGameCheese.
+      res.json({ cheese: await markGameCheese(pool, row.id) });
     } catch (err) {
       next(err);
     }

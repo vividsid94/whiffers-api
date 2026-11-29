@@ -58,7 +58,7 @@ export async function saveGame(pool, id, expectedVersion, state, cache = null) {
   const ended = state.ended;
   const { rows } = await pool.query(
     `UPDATE games SET
-       state = $3,
+       state = $3::jsonb || jsonb_build_object('cheese', COALESCE(state->'cheese', '{}'::jsonb) || COALESCE($3::jsonb->'cheese', '{}'::jsonb)),
        version = version + 1,
        status = $4,
        final_p1 = $5, final_p2 = $6, winner = $7,
@@ -78,6 +78,20 @@ export async function saveGame(pool, id, expectedVersion, state, cache = null) {
     ],
   );
   return rows[0]?.version ?? null;
+}
+
+// Marks the player (seat 1) as having used help mid-game (games/cheese.js)
+// WITHOUT bumping the version: the browser's next move still carries the
+// version it last saw, and a bump here made that move look like it came
+// from a stale tab ("This game moved on in another tab"). saveGame keeps
+// the mark when a move lands after it. Returns true if the game was marked.
+export async function markGameCheese(pool, id) {
+  const { rowCount } = await pool.query(
+    `UPDATE games SET state = jsonb_set(state, '{cheese}', COALESCE(state->'cheese', '{}'::jsonb) || '{"1": true}'::jsonb)
+     WHERE id = $1 AND status = 'active'`,
+    [id],
+  );
+  return rowCount > 0;
 }
 
 // Unfinished games of signed-in players that nobody has touched for
