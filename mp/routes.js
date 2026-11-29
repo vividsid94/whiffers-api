@@ -183,10 +183,17 @@ export function createMultiplayer({ store, auth, isAllowedOrigin, archive = null
 
   // --- Who's asking --------------------------------------------------------
 
+  // A sign-in cookie only counts from the Whiffers sites: without a
+  // preflight ("simple" requests), any site could make the browser send one
+  // along, so a request from anywhere else is treated as signed out.
   async function signedInUser(req) {
     if (!auth) return null;
+    const origin = req.get('Origin');
+    if (origin && !isAuthOrigin(origin)) return null;
     try { return await getRequestUser(auth, req); } catch { return null; }
   }
+  // A seat's key: the X-Seat-Token header, or body.token.
+  const seatTokenOf = (req) => req.get('X-Seat-Token') ?? (typeof req.body?.token === 'string' ? req.body.token : undefined);
 
   // The name you'll play under: your username, or a guest name that isn't
   // anyone's username.
@@ -211,7 +218,7 @@ export function createMultiplayer({ store, auth, isAllowedOrigin, archive = null
     const { id } = req.params;
     if (!UUID_RE.test(id)) throw new HttpError(404, { error: 'game_not_found' });
     const game = await store.get(id);
-    const token = req.get('X-Seat-Token');
+    const token = seatTokenOf(req);
     const user = game ? await signedInUser(req) : null;
     const seat = game && seatFor(game, { token: typeof token === 'string' && token.length <= 100 ? token : null, userId: user?.id });
     if (!seat) throw new HttpError(404, { error: 'game_not_found' });
@@ -234,7 +241,10 @@ export function createMultiplayer({ store, auth, isAllowedOrigin, archive = null
       methods: ['GET', 'POST'],
     });
   }));
-  router.use(express.json({ limit: '16kb' }));
+// "Simple" requests (no CORS preflight, so one round trip fewer): the
+// browser sends JSON labelled text/plain, with the game's key inside the
+// body rather than in a custom header. Both forms are accepted.
+  router.use(express.json({ limit: '16kb', type: ['application/json', 'text/plain'] }));
   const limiter = (windowMs, limit) => (rateLimits ? rateLimit({ windowMs, limit, standardHeaders: 'draft-7', legacyHeaders: false }) : (req, res, next) => next());
   const createLimiter = limiter(60 * 60 * 1000, 30);
   const joinLimiter = limiter(60 * 60 * 1000, 60);
@@ -271,7 +281,7 @@ export function createMultiplayer({ store, auth, isAllowedOrigin, archive = null
       const code = String(req.params.code).toUpperCase();
       const found = CODE_RE.test(code) ? await store.getByCode(code) : null;
       if (!found) throw new HttpError(404, { error: 'invite_not_found' });
-      const token = req.get('X-Seat-Token');
+      const token = seatTokenOf(req);
       if (token && seatFor(found, { token }) === 1) throw new HttpError(409, { error: 'own_invite', reason: "You can't join your own invite" });
       const joiner = await playerFor(req);
       const result = await locked(found.id, async () => {
@@ -286,7 +296,9 @@ export function createMultiplayer({ store, auth, isAllowedOrigin, archive = null
 
   // --- Games --------------------------------------------------------------------
 
-  router.get('/games/:id', moveLimiter, async (req, res, next) => {
+  // GET with the X-Seat-Token header (or the sign-in cookie), or POST
+  // /games/:id/load with the token in the body (a "simple" request).
+  const loadGameRoute = async (req, res, next) => {
     try {
       const { game: found, seat } = await loadSeat(req);
       // A clock that ran out without the timer firing (e.g. across a
@@ -300,7 +312,9 @@ export function createMultiplayer({ store, auth, isAllowedOrigin, archive = null
         : found;
       res.json({ game: view(game, seat) });
     } catch (err) { next(err); }
-  });
+  };
+  router.get('/games/:id', moveLimiter, loadGameRoute);
+  router.post('/games/:id/load', moveLimiter, loadGameRoute);
 
   router.post('/games/:id/cancel', moveLimiter, async (req, res, next) => {
     try {

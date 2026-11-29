@@ -102,10 +102,11 @@ function parseMoveMeta(body) {
 }
 
 // Loads the game and checks the token in constant time. Missing game and
-// wrong token are deliberately the same 404.
+// wrong token are deliberately the same 404. The token comes in the
+// X-Game-Token header or, for "simple" requests, as body.token.
 async function loadOwnedGame(pool, req) {
   const { id } = req.params;
-  const token = req.get('X-Game-Token');
+  const token = req.get('X-Game-Token') ?? req.body?.token;
   if (!UUID_RE.test(id) || typeof token !== 'string' || token.length < 20 || token.length > 100) {
     throw new HttpError(404, { error: 'game_not_found' });
   }
@@ -183,6 +184,10 @@ export function createGamesRouter(pool, { auth = null, archive = null } = {}) {
 
   async function signedInPlayer(req) {
     if (!auth) return null;
+    // A sign-in cookie only counts from the Whiffers sites: without a
+    // preflight, any site could make the browser send one along.
+    const origin = req.get('Origin');
+    if (origin && !isAuthOrigin(origin)) return null;
     try {
       const user = await getRequestUser(auth, req);
       if (!user) return null;
@@ -212,7 +217,10 @@ export function createGamesRouter(pool, { auth = null, archive = null } = {}) {
       endedAt: Date.now(),
     });
   }
-  router.use(express.json({ limit: '16kb' }));
+// "Simple" requests (no CORS preflight, so one round trip fewer): the
+// browser sends JSON labelled text/plain, with the game's key inside the
+// body rather than in a custom header. Both forms are accepted.
+  router.use(express.json({ limit: '16kb', type: ['application/json', 'text/plain'] }));
 
   const createLimiter = rateLimit({ windowMs: 60 * 60 * 1000, limit: 60, standardHeaders: 'draft-7', legacyHeaders: false });
   const moveLimiter = rateLimit({ windowMs: 60 * 1000, limit: 90, standardHeaders: 'draft-7', legacyHeaders: false });
@@ -256,15 +264,19 @@ export function createGamesRouter(pool, { auth = null, archive = null } = {}) {
     }
   });
 
-  router.get('/:id', moveLimiter, async (req, res, next) => {
+  // The game as it is now. GET with the X-Game-Token header, or POST
+  // /:id/load with the token in the body (a "simple" request).
+  // ?peek=1: reveal Wally's drawback mid-game (the panel's "Peek (test)").
+  const loadRoute = async (req, res, next) => {
     try {
       const row = await loadOwnedGame(pool, req);
-      // ?peek=1: reveal Wally's drawback mid-game (the panel's "Peek (test)").
       res.json({ state: toClientSnapshot(row.id, row.version, row.state, { peek: req.query.peek === '1' }) });
     } catch (err) {
       next(err);
     }
-  });
+  };
+  router.get('/:id', moveLimiter, loadRoute);
+  router.post('/:id/load', moveLimiter, loadRoute);
 
   // Shared body of play / exchange / pass: apply the human move, let the
   // bot reply (if Go answers in time), save once, answer.
