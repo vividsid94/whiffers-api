@@ -33,6 +33,7 @@ import { classicDeal, dailyDeal, isDailyAvailable, isPlayableDailyDate } from '.
 import { isValidWord, SUPPORTED_GAME_LEXICONS } from './dictionary.js';
 import { insertGame, loadGame, saveGame } from './repo.js';
 import { saveFinished } from './archive.js';
+import { markCheese } from './cheese.js';
 import { getRequestUser, publicUser } from '../auth/mount.js';
 import { isAuthOrigin } from '../auth/auth.js';
 import { OPPONENTS, DEFAULT_OPPONENT_ID } from '../rules/opponents.js';
@@ -385,6 +386,22 @@ export function createGamesRouter(pool, { auth = null, archive = null } = {}) {
       if (newVersion === null) throw new HttpError(409, { error: 'version_conflict' });
       archiveIfEnded(row, row.state, ended);
       res.json({ state: toClientSnapshot(row.id, newVersion, ended) });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // You opened help mid-game (Word Lookup, Ask Wally, Ask Wilma, Analysis):
+  // the game is cheese. Nothing happens once it's over.
+  router.post('/:id/cheese', moveLimiter, async (req, res, next) => {
+    try {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const row = await loadOwnedGame(pool, req);
+        const marked = markCheese(row.state, 1);
+        if (marked === row.state) return res.json({ cheese: !!row.state.cheese?.[1] });
+        if ((await saveGame(pool, row.id, row.version, marked)) !== null) return res.json({ cheese: true });
+      }
+      throw new HttpError(409, { error: 'version_conflict' });
     } catch (err) {
       next(err);
     }

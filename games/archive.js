@@ -172,8 +172,9 @@ function summaryForSeat(record, me) {
       // is now, so a rename doesn't break links to their profile.
       userId: !theirs.botId && !theirs.guest ? theirs.userId ?? null : null,
     },
-    you: { score: scores[me] },
-    them: { score: scores[opp] },
+    // cheese: used help during the game (games/cheese.js).
+    you: { score: scores[me], cheese: !!record.state.cheese?.[me] },
+    them: { score: scores[opp], cheese: !!record.state.cheese?.[opp] },
     result: winnerSeat == null ? 'draw' : winnerSeat === me ? 'win' : 'loss',
     moves: record.state.history.length,
     bingos: record.state.history.filter(h => h.player === me && h.isBingo).length,

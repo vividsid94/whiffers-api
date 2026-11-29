@@ -52,6 +52,7 @@ import {
 import { flagTime } from './clock.js';
 import { createHub } from './hub.js';
 import { saveFinished, GUEST_NAME } from '../games/archive.js';
+import { markCheese } from '../games/cheese.js';
 import { readSocial, writeSocial, CHALLENGES_FROM, REQUESTS_FROM } from '../auth/userData.js';
 import { friendshipOf, friendshipsFor, relation, requestFriend, acceptFriend, declineFriend, removeFriendship } from '../auth/friends.js';
 import { createChallengeBook, challengeView, opponentsOf, peopleFor, visibleStatus, mayChallenge } from './challenges.js';
@@ -359,6 +360,22 @@ export function createMultiplayer({ store, auth, isAllowedOrigin, archive = null
       const saved = await locked(found.id, async () => {
         const game = await store.get(found.id);
         return saveAndPush(resign(game, seat, now()), game.version);
+      });
+      res.json({ game: view(saved, seat) });
+    } catch (err) { next(err); }
+  });
+
+  // You opened Word Lookup mid-game: the game is cheese (games/cheese.js).
+  // Your opponent sees it too, live and at the end.
+  router.post('/games/:id/cheese', moveLimiter, async (req, res, next) => {
+    try {
+      const { game: found, seat } = await loadSeat(req);
+      const saved = await locked(found.id, async () => {
+        const game = await store.get(found.id);
+        if (game.status !== 'active') return game;
+        const state = markCheese(game.state, seat);
+        if (state === game.state) return game;
+        return saveAndPush({ ...game, state }, game.version);
       });
       res.json({ game: view(saved, seat) });
     } catch (err) { next(err); }

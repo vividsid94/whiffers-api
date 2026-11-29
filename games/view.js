@@ -49,6 +49,8 @@ export function toClientSnapshot(gameId, version, state, opts = {}) {
     endReason: state.endReason,
     final: state.ended ? viewFinal(state.final, me, state.racks[opp]) : null,
     opponentMood: state.opponentMood,
+    // Who used help this game (games/cheese.js).
+    cheese: { you: !!state.cheese?.[me], opponent: !!state.cheese?.[opp] },
   };
 }
 

@@ -92,6 +92,7 @@ export function profileStats(lines, now = Date.now()) {
       closestWin: closestWin && { margin: margin(closestWin), game: ref(closestWin) },
     },
     bingos,
+    cheeseGames: lines.filter((g) => g.you?.cheese).length,
     bingosPerGame: games ? Math.round((bingos / games) * 100) / 100 : null,
     lastPlayedAt: lines[0]?.endedAt ?? null,
     recent: {
