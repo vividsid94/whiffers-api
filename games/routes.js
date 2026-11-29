@@ -222,6 +222,34 @@ export function createGamesRouter(pool, { auth = null, archive = null } = {}) {
 // body rather than in a custom header. Both forms are accepted.
   router.use(express.json({ limit: '16kb', type: ['application/json', 'text/plain'] }));
 
+  // Wally's head start: the moment it becomes his turn (your move saved, or
+  // a new game where he goes first), start working out his reply, so his
+  // thinking overlaps the trip back to the browser and its /bot-turn request
+  // instead of starting only when that arrives. Keyed by the saved version,
+  // so it's only ever used for exactly the position it was worked out from.
+  // In memory: there's one API instance, and an unused one expires.
+  const headStarts = new Map(); // `${gameId}:${version}` -> Promise<state>
+  const HEAD_START_TTL_MS = 60_000;
+  const botReply = async (state) => {
+    let next = (await runBotTurn(state)).state;
+    next = await afterDrawbackMove(state, next);
+    return prepareHumanTurn(next);
+  };
+  function startBotEarly(gameId, version, state) {
+    if (state.ended || state.currentPlayer !== 2) return;
+    const key = `${gameId}:${version}`;
+    const reply = botReply(state);
+    reply.catch(() => {}); // a failure is dealt with when /bot-turn asks
+    headStarts.set(key, reply);
+    setTimeout(() => { if (headStarts.get(key) === reply) headStarts.delete(key); }, HEAD_START_TTL_MS).unref?.();
+  }
+  function takeHeadStart(gameId, version) {
+    const key = `${gameId}:${version}`;
+    const reply = headStarts.get(key);
+    headStarts.delete(key);
+    return reply ?? null;
+  }
+
   const createLimiter = rateLimit({ windowMs: 60 * 60 * 1000, limit: 60, standardHeaders: 'draft-7', legacyHeaders: false });
   const moveLimiter = rateLimit({ windowMs: 60 * 1000, limit: 90, standardHeaders: 'draft-7', legacyHeaders: false });
 
@@ -258,6 +286,7 @@ export function createGamesRouter(pool, { auth = null, archive = null } = {}) {
       const token = crypto.randomBytes(32).toString('base64url');
       const player = await signedInPlayer(req);
       await insertGame(pool, { id, tokenHash: hashToken(token), mode, lexicon, opponentId: opponent, dailyDate: date, state, userId: player?.userId, userName: player?.userName });
+      startBotEarly(id, 0, state);
       res.status(201).json({ gameId: id, token, state: toClientSnapshot(id, 0, state) });
     } catch (err) {
       next(err);
@@ -347,6 +376,7 @@ export function createGamesRouter(pool, { auth = null, archive = null } = {}) {
       throw new HttpError(409, { error: 'version_conflict', state: toClientSnapshot(fresh.id, fresh.version, fresh.state) });
     }
     archiveIfEnded(row, row.state, final);
+    if (bot?.status === 'deferred') startBotEarly(row.id, newVersion, final);
     res.json(body);
   }
 
@@ -430,9 +460,8 @@ export function createGamesRouter(pool, { auth = null, archive = null } = {}) {
 
       let final;
       try {
-        final = (await runBotTurn(row.state)).state;
-        final = await afterDrawbackMove(row.state, final);
-        final = await prepareHumanTurn(final);
+        // Already being worked out since it became his turn, usually.
+        final = await (takeHeadStart(row.id, row.version) ?? botReply(row.state));
       } catch (err) {
         if (err instanceof BotUnavailableError || err instanceof DrawbacksUnavailableError) {
           console.error(`Game ${row.id}: bot pending -`, err.message);
