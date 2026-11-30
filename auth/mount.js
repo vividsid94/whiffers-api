@@ -9,6 +9,7 @@ import { toNodeHandler, fromNodeHeaders } from 'better-auth/node';
 import { getMigrations } from 'better-auth/db/migration';
 import { isAuthOrigin, CLIENT_IP_HEADER, USERNAME_PATTERN } from './auth.js';
 import { readUserData, writeUserData, MAX_DATA_BYTES } from './userData.js';
+import { cleanResult, recordPuzzleResult, readPuzzleStats, createPuzzleLimiter } from './puzzles.js';
 import { summaryFor, detailFor } from '../games/archive.js';
 import { profileStats } from '../games/profile.js';
 
@@ -128,6 +129,20 @@ export function mountAuth(app, auth, env = process.env, { archive = null } = {})
       res.status(500).json({ error: 'Could not save progress' });
     }
   });
+  // A finished puzzle (auth/puzzles.js). Sent as plain text so the browser
+  // needs no CORS preflight; JSON is accepted too.
+  const puzzleLimit = createPuzzleLimiter();
+  me.post('/puzzles', requireUser(auth), express.text({ type: () => true, limit: '2kb' }), async (req, res) => {
+    let body;
+    try { body = typeof req.body === 'string' ? JSON.parse(req.body) : req.body; } catch { body = null; }
+    const result = cleanResult(body);
+    if (!result) return res.status(400).json({ error: 'bad_result' });
+    if (!puzzleLimit(req.user.id)) return res.status(429).json({ error: 'too_many' });
+    try { res.json({ puzzles: await recordPuzzleResult(auth, req.user.id, result) }); } catch (err) {
+      console.error('POST /me/puzzles failed:', err.message);
+      res.status(500).json({ error: 'Could not save that puzzle' });
+    }
+  });
   // Your finished games (saved whenever you were signed in), newest first,
   // from your side. ?before=<endedAt> pages back; ?limit= up to 50.
   me.get('/games', requireUser(auth), async (req, res) => {
@@ -189,7 +204,8 @@ export function mountAuth(app, auth, env = process.env, { archive = null } = {})
         best: hwr?.best ?? 0,
         exhibits: Object.entries(hwr?.exhibits ?? {}).map(([id, e]) => ({ id, at: e.at })).sort((a, b) => b.at.localeCompare(a.at)),
       };
-      res.json({ profile: { username: publicUser(user).username, joinedAt: joined }, stats: await withCurrentNames(auth, profileStats(lines)), museum });
+      const puzzles = await readPuzzleStats(auth, user.id);
+      res.json({ profile: { username: publicUser(user).username, joinedAt: joined }, stats: await withCurrentNames(auth, profileStats(lines)), museum, puzzles });
     } catch (err) {
       console.error('GET /profiles/:username failed:', err.message);
       res.status(500).json({ error: 'Could not load that profile' });
