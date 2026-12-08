@@ -101,7 +101,8 @@ test('Wally\'s overdue reply waits if he can\'t be reached, and is never played 
   const realFetch = globalThis.fetch;
   try {
     let g;
-    for (let i = 0; i < 40; i++) { g = (await srv.create()).body; if (g.state.botPending) break; }
+    // As a guest: no 3-game cap to run into while waiting for Wally to win the toss.
+    for (let i = 0; i < 40; i++) { g = (await srv.create(null)).body; if (g.state.botPending) break; }
     if (!g.state.botPending) return; // never won the toss - nothing to check
     const row = srv.pool.rows.get(g.gameId);
     // Just created: not overdue yet.
@@ -114,4 +115,45 @@ test('Wally\'s overdue reply waits if he can\'t be reached, and is never played 
     } finally { console.error = quiet; }
     assert.equal(srv.pool.rows.get(g.gameId).version, 0);
   } finally { globalThis.fetch = realFetch; srv.close(); }
+});
+
+// Friend games (mp/) share the 3 slots and show in "Your games" too.
+test('friend games and open invites count toward the 3 and are listed', async () => {
+  const { createMemoryStore } = await import('../mp/store.js');
+  const { createInvite, joinInvite, parseSettings } = await import('../mp/game.js');
+  const { createSlots } = await import('../games/slots.js');
+  const pool = createFakePool();
+  const mpStore = createMemoryStore();
+  const app = express();
+  app.use('/games', createGamesRouter(pool, { auth: fakeAuth, archive: createMemoryArchive(), slots: createSlots({ gamesPool: pool, mpStore }) }));
+  const server = await new Promise((resolve) => { const s = app.listen(0, () => resolve(s)); });
+  const base = `http://127.0.0.1:${server.address().port}/games`;
+  const call = (method, path, body) => fetch(base + path, {
+    method, headers: { 'Content-Type': 'text/plain', 'X-Test-User': 'u-sid' }, body: method === 'GET' ? undefined : JSON.stringify(body ?? {}),
+  }).then(async (r) => ({ status: r.status, body: await r.json() }));
+  try {
+    const settings = parseSettings({ mode: 'classic', minutes: 10, overtimeMinutes: 1 });
+    const sid = { userId: 'u-sid', name: 'sid', guest: false };
+    // A game with Amy, and an open invite.
+    const a = createInvite({ settings, creator: sid, now: Date.now() });
+    await mpStore.insert(a.game);
+    const fresh = await mpStore.get(a.game.id);
+    await mpStore.save((await joinInvite(fresh, { userId: 'u-amy', name: 'amy', guest: false }, Date.now())).game, fresh.version);
+    const b = createInvite({ settings, creator: sid, now: Date.now() });
+    await mpStore.insert(b.game);
+
+    const mine = (await call('GET', '/mine')).body;
+    const kinds = mine.games.map((g) => g.kind).sort();
+    assert.deepEqual(kinds, ['invite', 'mp']);
+    const friend = mine.games.find((g) => g.kind === 'mp');
+    assert.equal(friend.opponentName, 'amy');
+    assert.equal(typeof friend.clock.player1Ms, 'number');
+    assert.equal(mine.games.find((g) => g.kind === 'invite').code, b.game.code);
+
+    // Two friend slots used: one bot game fits, a second doesn't.
+    assert.equal((await call('POST', '', { mode: 'classic', opponentId: 'wally' })).status, 201);
+    const over = await call('POST', '', { mode: 'classic', opponentId: 'wally' });
+    assert.equal(over.status, 409);
+    assert.equal(over.body.error, 'too_many_games');
+  } finally { server.close(); }
 });

@@ -55,6 +55,7 @@ import { saveFinished, GUEST_NAME } from '../games/archive.js';
 import { markCheese } from '../games/cheese.js';
 import { readSocial, writeSocial, CHALLENGES_FROM, REQUESTS_FROM } from '../auth/userData.js';
 import { friendshipOf, friendshipsFor, relation, requestFriend, acceptFriend, declineFriend, removeFriendship } from '../auth/friends.js';
+import { TOO_MANY_GAMES } from '../games/slots.js';
 import { createChallengeBook, challengeView, opponentsOf, peopleFor, visibleStatus, mayChallenge } from './challenges.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -102,8 +103,13 @@ function moveIdOf(body) {
  */
 // rateLimits: false turns the per-address limits off (tests that play whole
 // games quickly from one address).
-export function createMultiplayer({ store, auth, isAllowedOrigin, archive = null, now = Date.now, rateLimits = true }) {
+// slots: games/slots.js - friend games share the 3-game cap with bot games
+// (an open invite holds a slot too). Guests have no cap.
+export function createMultiplayer({ store, auth, isAllowedOrigin, archive = null, now = Date.now, rateLimits = true, slots = null }) {
   const router = express.Router();
+  const isFull = async (userId) => !!(slots && userId) && slots.isFull(userId);
+  const assertRoom = async (userId) => { if (await isFull(userId)) throw new HttpError(409, TOO_MANY_GAMES); };
+  const theyAreFull = () => new HttpError(409, { error: 'opponent_full', reason: 'They already have 3 games going' });
   const hub = createHub({ store, auth, isAllowedOrigin, now });
   const timers = new Map();
   // Direct challenges: an unanswered one tells both sides it's over.
@@ -256,6 +262,7 @@ export function createMultiplayer({ store, auth, isAllowedOrigin, archive = null
     try {
       const settings = parseSettings(req.body?.settings);
       const creator = await playerFor(req);
+      await assertRoom(creator.userId);
       let created;
       for (let attempt = 0; ; attempt++) {
         created = createInvite({ settings, creator, now: now() });
@@ -284,6 +291,7 @@ export function createMultiplayer({ store, auth, isAllowedOrigin, archive = null
       const token = seatTokenOf(req);
       if (token && seatFor(found, { token }) === 1) throw new HttpError(409, { error: 'own_invite', reason: "You can't join your own invite" });
       const joiner = await playerFor(req);
+      await assertRoom(joiner.userId);
       const result = await locked(found.id, async () => {
         const game = await store.get(found.id);
         const joined = await joinInvite(game, joiner, now());
@@ -412,6 +420,11 @@ export function createMultiplayer({ store, auth, isAllowedOrigin, archive = null
   router.post('/games/:id/rematch', moveLimiter, async (req, res, next) => {
     try {
       const { game: found, seat } = await loadSeat(req);
+      if (!found.rematch?.gameId) {
+        await assertRoom(found.seats[seat]?.userId);
+        // They asked first, but may have started other games since.
+        if (found.rematch?.[3 - seat] && await isFull(found.seats[3 - seat]?.userId)) throw theyAreFull();
+      }
       const result = await locked(found.id, async () => {
         const game = await store.get(found.id);
         const { game: updated, rematch, existingId } = await requestRematch(game, seat, now());
@@ -447,7 +460,7 @@ export function createMultiplayer({ store, auth, isAllowedOrigin, archive = null
   router.get('/people', moveLimiter, async (req, res, next) => {
     try {
       const self = await me(req);
-      res.json({ people: await peopleFor({ auth, archive, hub, book, userId: self.id }) });
+      res.json({ people: await peopleFor({ auth, archive, hub, book, userId: self.id, isFull }) });
     } catch (err) { next(err); }
   });
 
@@ -513,13 +526,14 @@ export function createMultiplayer({ store, auth, isAllowedOrigin, archive = null
       const target = await userByName(req.body?.username);
       if (!target || target.id === self.id) throw new HttpError(404, { error: 'player_not_found' });
       const settings = { ...parseSettings(req.body?.settings), firstPlayer: 'random' };
+      await assertRoom(self.id);
       if (book.outgoing(self.id)) throw new HttpError(409, { error: 'already_challenging', reason: 'You already have a challenge waiting' });
       if (book.cooling(self.id, target.id)) throw new HttpError(429, { error: 'too_soon', reason: 'Give them a minute before asking again' });
       const played = (await opponentsOf(archive, self.id)).some((p) => p.userId === target.id);
       const friend = relation(await friendshipOf(auth, self.id, target.id), self.id) === 'friends';
       if (!played && !friend) throw new HttpError(403, { error: 'not_played', reason: 'You can challenge friends and people you have played' });
       const theirs = await readSocial(auth, target.id);
-      if (!mayChallenge(theirs, { friend, played }) || theirs.blocked.includes(self.id) || (await visibleStatus(auth, hub, target.id)) !== 'online') throw unavailable();
+      if (!mayChallenge(theirs, { friend, played }) || theirs.blocked.includes(self.id) || (await visibleStatus(auth, hub, target.id)) !== 'online' || await isFull(target.id)) throw unavailable();
       const c = book.add({ fromId: self.id, fromName: self.name, toId: target.id, toName: publicUser(target).username, settings });
       hub.sendToUser(target.id, { type: 'challenge', challenge: challengeView(c) });
       res.status(201).json({ challenge: challengeView(c) });
@@ -533,6 +547,13 @@ export function createMultiplayer({ store, auth, isAllowedOrigin, archive = null
       const self = await me(req);
       const c = book.get(String(req.params.id));
       if (!c || c.toId !== self.id) throw new HttpError(404, { error: 'challenge_not_found' });
+      await assertRoom(self.id); // the challenge stays, to accept after finishing one
+      if (await isFull(c.fromId)) {
+        book.remove(c.id);
+        hub.sendToUser(c.fromId, { type: 'challenge-ended', id: c.id, reason: 'unavailable' });
+        hub.sendToUser(c.toId, { type: 'challenge-cancelled', id: c.id });
+        throw theyAreFull();
+      }
       book.remove(c.id);
       const created = createInvite({ settings: c.settings, creator: { userId: c.fromId, name: c.fromName, guest: false }, now: now() });
       await store.insert(created.game);

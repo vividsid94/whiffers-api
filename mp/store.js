@@ -35,6 +35,12 @@ export function createMemoryStore() {
       return saved.version;
     },
     async listActive() { return [...games.values()].filter(g => g.status === 'active').map(clone); },
+    // A player's games going or waiting (games/slots.js).
+    async listForUser(userId) {
+      return [...games.values()]
+        .filter(g => (g.status === 'active' || g.status === 'waiting') && (g.seats[1]?.userId === userId || g.seats[2]?.userId === userId))
+        .map(clone);
+    },
     async cleanup(now) {
       let n = 0;
       for (const [id, g] of games) if (isStale(g, now)) { games.delete(id); n += 1; }
@@ -101,6 +107,14 @@ export function createPgStore(pool) {
     },
     async listActive() {
       const { rows } = await pool.query("SELECT * FROM mp_games WHERE status = 'active'");
+      return rows.map(fromRow);
+    },
+    // A player's games going or waiting (games/slots.js).
+    async listForUser(userId) {
+      const { rows } = await pool.query(
+        "SELECT * FROM mp_games WHERE (seat1_user_id = $1 OR seat2_user_id = $1) AND status IN ('active', 'waiting')",
+        [userId],
+      );
       return rows.map(fromRow);
     },
     async cleanup() {

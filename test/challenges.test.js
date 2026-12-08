@@ -11,6 +11,7 @@ const { createMemoryArchive } = await import('../games/archive.js');
 const { createMultiplayer } = await import('../mp/routes.js');
 const { createMemoryStore } = await import('../mp/store.js');
 const { SOCKET_PATH } = await import('../mp/hub.js');
+const { createSlots } = await import('../games/slots.js');
 
 const USERS = {
   'u-alice': { id: 'u-alice', name: 'Alice A', username: 'alice', displayUsername: 'Alice' },
@@ -52,7 +53,9 @@ async function startServer() {
   const archive = createMemoryArchive();
   const auth = fakeAuth();
   const app = express();
-  const mp = createMultiplayer({ store: createMemoryStore(), auth, isAllowedOrigin: () => true, archive, rateLimits: false });
+  const store = createMemoryStore();
+  const slots = createSlots({ mpStore: store }); // friend games only here
+  const mp = createMultiplayer({ store, auth, isAllowedOrigin: () => true, archive, rateLimits: false, slots });
   app.use('/mp', mp.router);
   const server = await new Promise((resolve) => { const s = app.listen(0, () => resolve(s)); });
   mp.attachSockets(server);
@@ -60,6 +63,7 @@ async function startServer() {
   const sockets = [];
   return {
     base: `http://127.0.0.1:${port}`,
+    store,
     // A signed-in player's open tab: collects every message it's sent.
     async lobby(user, { busy = false } = {}) {
       const ws = new WebSocket(`ws://127.0.0.1:${port}${SOCKET_PATH}`, { headers: { 'X-Test-User': user, Origin: 'http://localhost' } });
@@ -103,7 +107,7 @@ async function playedBefore(srv) {
   await new Promise((r) => setTimeout(r, 30));
 }
 
-test('people you have played: online, busy, offline, and who can be challenged', async () => {
+test('people you have played: online, offline, and who can be challenged', async () => {
   const srv = await startServer();
   try {
     await playedBefore(srv);
@@ -115,10 +119,17 @@ test('people you have played: online, busy, offline, and who can be challenged',
     assert.equal(people[0].status, 'online');
     assert.equal(people[0].canChallenge, true);
 
+    // In a game (an old tab saying "busy") is still just online.
     bob.busy(true);
     await new Promise((r) => setTimeout(r, 30));
     people = (await call(srv.base, 'GET', '/mp/people', { user: 'u-alice' })).body.people;
-    assert.equal(people[0].status, 'busy');
+    assert.equal(people[0].status, 'online');
+    assert.equal(people[0].canChallenge, true);
+
+    // With 3 games going (open invites count), they can't be challenged.
+    for (let i = 0; i < 3; i++) assert.equal((await call(srv.base, 'POST', '/mp/invites', { user: 'u-bob', body: { settings: SETTINGS } })).status, 201);
+    people = (await call(srv.base, 'GET', '/mp/people', { user: 'u-alice' })).body.people;
+    assert.equal(people[0].status, 'online');
     assert.equal(people[0].canChallenge, false);
 
     // Signed out: no list.
@@ -352,4 +363,64 @@ test('friend requests: unknown players, yourself, and the pending limit', async 
   // Thirty days on, they've all lapsed.
   assert.equal((await friendshipsFor(auth, 'u-me', 1000 + REQUEST_TTL_MS + 1)).length, 0);
   assert.equal(await requestFriend(auth, 'u-me', 'u-one-more', 1000 + REQUEST_TTL_MS + 1), 'sent');
+});
+
+// Friend games share the 3-game cap with bot games (games/slots.js); an open
+// invite holds a slot. Guests have no cap.
+test('3 games at most: invites, joins, challenges and rematches all count', async () => {
+  const srv = await startServer();
+  const invite = (user) => call(srv.base, 'POST', '/mp/invites', { user, body: { settings: SETTINGS } });
+  try {
+    await playedBefore(srv); // ended: holds no slot
+    await srv.lobby('u-alice');
+    await srv.lobby('u-bob');
+
+    // Alice: one game with Carol, two open invites = 3.
+    const withCarol = await invite('u-alice');
+    assert.equal((await call(srv.base, 'POST', `/mp/invites/${withCarol.body.code}/join`, { user: 'u-carol', body: {} })).status, 200);
+    await invite('u-alice');
+    await invite('u-alice');
+    const fourth = await invite('u-alice');
+    assert.equal(fourth.status, 409);
+    assert.equal(fourth.body.error, 'too_many_games');
+
+    // She can't join Bob's invite, or challenge him, or be challenged.
+    const bobs = await invite('u-bob');
+    const join = await call(srv.base, 'POST', `/mp/invites/${bobs.body.code}/join`, { user: 'u-alice', body: {} });
+    assert.equal(join.body.error, 'too_many_games');
+    assert.equal((await call(srv.base, 'POST', '/mp/challenges', { user: 'u-alice', body: { username: 'bob', settings: SETTINGS } })).body.error, 'too_many_games');
+    assert.equal((await call(srv.base, 'POST', '/mp/challenges', { user: 'u-bob', body: { username: 'alice', settings: SETTINGS } })).body.error, 'unavailable');
+
+    // A guest is never capped.
+    const guestJoin = await call(srv.base, 'POST', `/mp/invites/${bobs.body.code}/join`, { body: { guestName: 'Gus' } });
+    assert.equal(guestJoin.status, 200);
+
+    // Bob challenges Alice while she has room; she fills up before accepting.
+    const games = await srv.store.listForUser('u-alice');
+    const anInvite = games.find((g) => g.status === 'waiting');
+    assert.equal((await call(srv.base, 'POST', `/mp/games/${anInvite.id}/cancel`, { user: 'u-alice' })).status, 200);
+    const ch = await call(srv.base, 'POST', '/mp/challenges', { user: 'u-bob', body: { username: 'alice', settings: SETTINGS } });
+    assert.equal(ch.status, 201);
+    await invite('u-alice'); // full again
+    const accept = await call(srv.base, 'POST', `/mp/challenges/${ch.body.challenge.id}/accept`, { user: 'u-alice' });
+    assert.equal(accept.body.error, 'too_many_games');
+  } finally { srv.close(); }
+});
+
+test('a rematch needs a free slot on both sides', async () => {
+  const srv = await startServer();
+  const invite = (user) => call(srv.base, 'POST', '/mp/invites', { user, body: { settings: SETTINGS } });
+  try {
+    const inv = await invite('u-alice');
+    const join = await call(srv.base, 'POST', `/mp/invites/${inv.body.code}/join`, { user: 'u-bob', body: {} });
+    await call(srv.base, 'POST', `/mp/games/${inv.body.gameId}/resign`, { seatToken: join.body.token });
+    // Alice asks; then Bob fills his 3 slots; his yes is refused.
+    assert.equal((await call(srv.base, 'POST', `/mp/games/${inv.body.gameId}/rematch`, { seatToken: inv.body.token })).status, 200);
+    for (let i = 0; i < 3; i++) await invite('u-bob');
+    assert.equal((await call(srv.base, 'POST', `/mp/games/${inv.body.gameId}/rematch`, { seatToken: join.body.token })).body.error, 'too_many_games');
+    // Alice fills up instead: Bob (with room again) is told she's full.
+    for (const g of await srv.store.listForUser('u-bob')) await call(srv.base, 'POST', `/mp/games/${g.id}/cancel`, { user: 'u-bob' });
+    for (let i = 0; i < 3; i++) await invite('u-alice');
+    assert.equal((await call(srv.base, 'POST', `/mp/games/${inv.body.gameId}/rematch`, { seatToken: join.body.token })).body.error, 'opponent_full');
+  } finally { srv.close(); }
 });

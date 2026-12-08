@@ -13,7 +13,7 @@
 // The lobby (direct challenges, challenges.js): a signed-in player's every
 // open Whiffers tab keeps one socket, so the server knows who's online.
 //   client -> { type: 'lobby' }                      (session required)
-//   client -> { type: 'busy', busy }                 in a game or not
+//   (older tabs also send { type: 'busy' }; ignored)
 //   server -> { type: 'lobby' }                      you're in
 //   server -> challenge messages (challenges.js)
 //
@@ -55,12 +55,12 @@ export function createHub({ store, auth, isAllowedOrigin, now = Date.now }) {
     for (const w of watchers.get(gameId) ?? []) send(w.ws, { type: 'presence', ...presenceFor(game, w.seat) });
   }
 
-  // A signed-in player: 'online', 'busy' (any of their tabs is in a game)
-  // or 'offline' (no tab open).
+  // A signed-in player: 'online' (a tab open) or 'offline'. Being in a game
+  // doesn't matter any more - the 3-game cap (games/slots.js) decides who can
+  // start another. Older tabs may still send 'busy'; it's ignored.
   function userStatus(userId) {
     const conns = [...(lobby.get(userId) ?? [])].filter((c) => c.ws.readyState === 1);
-    if (!conns.length) return 'offline';
-    return conns.some((c) => c.busy) ? 'busy' : 'online';
+    return conns.length ? 'online' : 'offline';
   }
   function sendToUser(userId, msg) {
     for (const c of lobby.get(userId) ?? []) send(c.ws, msg);

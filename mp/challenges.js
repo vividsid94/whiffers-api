@@ -54,7 +54,8 @@ export function mayChallenge(theirs, { friend, played }) {
 // The list on the setup screen, homepage and avatar menu: your friends and
 // everyone you've played, their current username, whether they're online,
 // and whether you could challenge them right now. Friends come first.
-export async function peopleFor({ auth, archive, hub, book, userId }) {
+// isFull(userId): whether they already have 3 games going (games/slots.js).
+export async function peopleFor({ auth, archive, hub, book, userId, isFull = async () => false }) {
   const ctx = await auth.$context;
   const out = [];
   const played = await opponentsOf(archive, userId);
@@ -80,8 +81,8 @@ export async function peopleFor({ auth, archive, hub, book, userId }) {
       lastPlayedAt: p.lastPlayedAt,
       status,
       // Shown as online but not challengeable looks the same to you as
-      // "they're busy" - nobody learns they've been blocked.
-      canChallenge: status === 'online' && mayChallenge(theirs, { friend, played: p.games > 0 }) && !blocked && !book.cooling(userId, p.userId),
+      // "they have 3 games going" - nobody learns they've been blocked.
+      canChallenge: status === 'online' && mayChallenge(theirs, { friend, played: p.games > 0 }) && !blocked && !book.cooling(userId, p.userId) && !(await isFull(p.userId)),
     });
   }
   return out.sort((a, b) => (b.friend - a.friend) || ((b.lastPlayedAt ?? 0) - (a.lastPlayedAt ?? 0)));

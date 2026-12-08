@@ -11,6 +11,7 @@ import {
   parseGCGToMoveHistory, findPlacedTiles, placedTilesSignature, computeRetroactivePool, resolveAnalysisLexicon, NON_DECISION_WORDS, exchangeLetterSignature, isBoardEmpty,
 } from './annotated/gcg.js';
 import { createGamesRouter, isAllowedOrigin } from './games/routes.js';
+import { createSlots } from './games/slots.js';
 import { createMultiplayer } from './mp/routes.js';
 import { createPgStore, ensureMultiplayerSchema } from './mp/store.js';
 import { createPgArchive, ensureArchiveSchema } from './games/archive.js';
@@ -169,9 +170,12 @@ const adminLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 30, standardHe
 app.use('/admin', adminLimiter);
 app.post('/registry', adminLimiter);
 
-app.use('/games', createGamesRouter(pool, { auth, archive }));
+// One 3-game cap for bot and friend games together (games/slots.js).
+const mpStore = createPgStore(pool);
+const slots = createSlots({ gamesPool: pool, mpStore });
+app.use('/games', createGamesRouter(pool, { auth, archive, slots }));
 // Multiplayer (mp/, MULTIPLAYER_PLAN.md): its own CORS and body parsing.
-const multiplayer = createMultiplayer({ store: createPgStore(pool), auth, isAllowedOrigin, archive });
+const multiplayer = createMultiplayer({ store: mpStore, auth, isAllowedOrigin, archive, slots });
 app.use('/mp', multiplayer.router);
 
 async function fetchJson(url) {

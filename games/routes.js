@@ -31,6 +31,8 @@ import { toClientSnapshot } from './view.js';
 import { runBotTurn, summarizeBotMove, BotUnavailableError } from './bot.js';
 import { botReply } from './botReply.js';
 import { applyHumanInchPlay, applyHumanInchExchange } from './inch.js';
+import { MAX_ACTIVE_GAMES, TOO_MANY_GAMES } from './slots.js';
+import { timeLeft as mpTimeLeft } from '../mp/clock.js';
 import { classicDeal, dailyDeal, isDailyAvailable, isPlayableDailyDate } from './daily.js';
 import { isValidWord, SUPPORTED_GAME_LEXICONS } from './dictionary.js';
 import { insertGame, loadGame, saveGame, markGameCheese, findActiveGamesForUser } from './repo.js';
@@ -128,8 +130,9 @@ async function loadOwnedGame(pool, req, signedIn) {
   throw notFound();
 }
 
-// How many games against a bot a signed-in player may have going at once.
-export const MAX_ACTIVE_GAMES = 3;
+// How many games a signed-in player may have going at once, bot and friend
+// games together (games/slots.js).
+export { MAX_ACTIVE_GAMES };
 
 // Drawbacks: Go judges the drawback rules, so when it can't be reached a
 // human move can't be judged either - the same 503 a pending bot turn gets,
@@ -180,7 +183,38 @@ function humanSummary(state) {
 // opts.auth: Better Auth (or null) - a signed-in player's games are recorded
 // against their account. opts.archive: where finished games with a
 // signed-in player are saved (games/archive.js).
-export function createGamesRouter(pool, { auth = null, archive = null } = {}) {
+// A friend game (or your open invite) as "Your games" lists it, from your
+// seat: the same shape as a bot game's item, with the friend's name.
+function friendGameItem(g, userId, now) {
+  const seat = g.seats[1]?.userId === userId ? 1 : 2;
+  const opp = seat === 1 ? 2 : 1;
+  const mode = g.settings?.mode === 'drawbacks' ? 'drawbacks' : 'classic';
+  if (g.status === 'waiting') {
+    return { kind: 'invite', gameId: g.id, mode, code: g.code, expiresAt: g.expiresAt, yourTurn: false };
+  }
+  const yourTurn = g.state.currentPlayer === seat;
+  return {
+    kind: 'mp',
+    gameId: g.id,
+    mode,
+    opponentName: g.seats[opp]?.name ?? 'Friend',
+    yourScore: g.state.scores[seat],
+    theirScore: g.state.scores[opp],
+    yourTurn,
+    moves: g.state.history?.length ?? 0,
+    clock: {
+      player1Ms: mpTimeLeft(g.clock, seat, g.state.currentPlayer, now),
+      initialMs: g.clock.initialMs,
+      overtimeMs: g.clock.overtimeMs,
+      running: yourTurn && g.clock.turnStartedAt != null,
+      serverNow: now,
+    },
+  };
+}
+
+// opts.slots (games/slots.js): counts friend games too, for the 3-game cap
+// and "Your games". Without it only bot games count.
+export function createGamesRouter(pool, { auth = null, archive = null, slots = null } = {}) {
   const router = express.Router();
 
   // Signed-in requests (cookies) only from the Whiffers sites; everyone else
@@ -276,14 +310,17 @@ export function createGamesRouter(pool, { auth = null, archive = null } = {}) {
   const createLimiter = rateLimit({ windowMs: 60 * 60 * 1000, limit: 60, standardHeaders: 'draft-7', legacyHeaders: false });
   const moveLimiter = rateLimit({ windowMs: 60 * 1000, limit: 90, standardHeaders: 'draft-7', legacyHeaders: false });
 
-  // "Your games": a signed-in player's games against a bot still going, to
-  // pick back up (opened by sign-in - no token needed). 401 signed out.
+  // "Your games": a signed-in player's games still going - against a bot
+  // (opened by sign-in, no token needed) and with friends (kind 'mp', opened
+  // at /play?mp=; kind 'invite': your open invite, holding a slot). 401
+  // signed out.
   router.get('/mine', moveLimiter, async (req, res, next) => {
     try {
       const player = await signedInPlayer(req);
       if (!player) throw new HttpError(401, { error: 'sign_in_required' });
       const now = Date.now();
-      const games = (await activeGamesFor(player.userId)).map((row) => ({
+      const bots = (await activeGamesFor(player.userId)).map((row) => ({
+        kind: 'bot',
         gameId: row.id,
         mode: row.mode,
         opponentId: row.opponent_id,
@@ -294,7 +331,8 @@ export function createGamesRouter(pool, { auth = null, archive = null } = {}) {
         moves: row.state.history?.length ?? 0,
         clock: botClockView(row.state, now),
       }));
-      res.json({ games, max: MAX_ACTIVE_GAMES });
+      const friends = slots ? (await slots.friendGames(player.userId)).map((g) => friendGameItem(g, player.userId, now)) : [];
+      res.json({ games: [...bots, ...friends], max: MAX_ACTIVE_GAMES });
     } catch (err) {
       next(err);
     }
@@ -324,11 +362,13 @@ export function createGamesRouter(pool, { auth = null, archive = null } = {}) {
       const clockSettings = parseClockSettings(req.body);
       if (!clockSettings) throw bad('minutes must be 1-60 and overtimeMinutes 0-3');
 
-      // Signed in: at most MAX_ACTIVE_GAMES going at once (the Daily
-      // doesn't count). Guests can't come back to a game, so no cap.
+      // Signed in: at most MAX_ACTIVE_GAMES going at once, friend games
+      // included (the Daily doesn't count). Guests can't come back to a
+      // game, so no cap.
       const player = await signedInPlayer(req);
-      if (player && mode !== 'daily' && (await activeGamesFor(player.userId)).length >= MAX_ACTIVE_GAMES) {
-        throw new HttpError(409, { error: 'too_many_games', reason: `You already have ${MAX_ACTIVE_GAMES} games going. Finish one before starting another.` });
+      if (player && mode !== 'daily') {
+        const going = (await activeGamesFor(player.userId)).length + (slots ? (await slots.friendGames(player.userId)).length : 0);
+        if (going >= MAX_ACTIVE_GAMES) throw new HttpError(409, TOO_MANY_GAMES);
       }
 
       let state = createState({ mode, lexicon, opponentId: opponent, dailyDate: date, ...deal });
