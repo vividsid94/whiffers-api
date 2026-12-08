@@ -44,12 +44,14 @@ test('starting another game mid-game: the old one ends as "Left the game"', asyn
   } finally { srv.close(); }
 });
 
-test('the sweep finishes idle games of signed-in players only, and leaves fresh ones', async () => {
+test('games without a clock: the sweep finishes idle games of signed-in players only, and leaves fresh ones', async () => {
   const srv = await startServer();
   try {
     const mine = await srv.post('', { mode: 'classic', opponentId: 'wally' }, true);
     const fresh = await srv.post('', { mode: 'classic', opponentId: 'wally' }, true);
     const guest = await srv.post('', { mode: 'classic', opponentId: 'wally' });
+    // Games from before the server clock (no clock): only those get the idle rule now.
+    for (const g of [mine, fresh, guest]) delete srv.pool.rows.get(g.body.gameId).state.clock;
     // Backdate two of them past the idle limit.
     const old = Date.now() - (IDLE_MINUTES + 5) * 60_000;
     srv.pool.rows.get(mine.body.gameId).updated_at = old;

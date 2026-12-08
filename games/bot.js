@@ -4,41 +4,16 @@
 // throws BotUnavailableError and the turn stays the bot's - it never turns
 // a network problem into a pass (the original airplane-mode bug).
 
-import { buildBoardForRequest, GO_SERVICE_URL } from '../rules/boardRequest.js';
 import { getOpponent, pickCandidateAtRank } from '../rules/opponents.js';
 import { applyBotMove, applyExchange, applyPass, MoveError } from './engine.js';
 import { runDrawbackBotTurn, DrawbacksUnavailableError } from './drawbacks.js';
+import { postGo, goRequest, BotUnavailableError } from './go.js';
+import { runInchBotTurn } from './inch.js';
 
-const GO_TIMEOUT_MS = 12000;
+export { BotUnavailableError };
+
 // Same "big play" bar the frontend's Ease the Blow uses.
 const EASE_BIG_PLAY_SCORE_THRESHOLD = 40;
-
-export class BotUnavailableError extends Error {}
-
-async function postGo(path, body) {
-  let response;
-  try {
-    response = await fetch(`${GO_SERVICE_URL}${path}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(GO_TIMEOUT_MS),
-    });
-  } catch (err) {
-    throw new BotUnavailableError(`Go ${path} unreachable: ${err.message}`);
-  }
-  if (!response.ok) throw new BotUnavailableError(`Go ${path} HTTP ${response.status}`);
-  return response.json();
-}
-
-function goRequest(state) {
-  return {
-    board: buildBoardForRequest(state.board, state.blankTiles),
-    rack: state.racks[2].join(''),
-    poolSize: state.bag.length,
-    lexicon: state.lexicon,
-  };
-}
 
 // Tries `preferred` first, then the rest of the list, so one bad candidate
 // (Go and the engine disagreeing about a square) can't stall the game.
@@ -66,6 +41,8 @@ export async function runBotTurn(state) {
       throw err;
     }
   }
+  // Inch: Wally aims for a play around 15th-best, scored by its rank (inch.js).
+  if (state.mode === 'inch') return { state: await runInchBotTurn(state), mood: state.opponentMood };
   const opponent = getOpponent(state.opponentId);
   let next;
   let mood = state.opponentMood;

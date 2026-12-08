@@ -152,7 +152,9 @@ export function applyHumanPlay(state, tiles, isValidWord, opts = {}) {
 }
 
 // letters: the tiles to swap ('?' for a blank). Needs 7+ in the bag.
-export function applyExchange(state, player, letters) {
+// opts (Inch only): score - what the exchange scores by its rank (inch.js),
+// which then isn't a scoreless turn; extra - more history fields.
+export function applyExchange(state, player, letters, opts = {}) {
   assertTurn(state, player);
   if (!Array.isArray(letters) || letters.length < 1 || letters.length > 7) {
     throw new MoveError('invalid_move', 'Exchange between 1 and 7 tiles');
@@ -168,16 +170,24 @@ export function applyExchange(state, player, letters) {
   drawTiles(rack, next.bag, letters.length);
   next.bag.push(...letters);
   next.racks[player] = alphabetizeRack(rack);
+  const score = opts.score ?? 0;
+  next.scores[player] = state.scores[player] + score;
   next.history.push({
     player,
     type: 'exchange',
     placed: [],
     words: [],
-    score: 0,
+    score,
     total: next.scores[player],
     rack: rackBefore.join(''),
     exchanged: [...letters],
+    ...opts.extra,
   });
+  if (score !== 0) {
+    next.scorelessRun = 0;
+    next.currentPlayer = other(player);
+    return next;
+  }
   return afterScorelessTurn(next, player);
 }
 

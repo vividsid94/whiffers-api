@@ -31,6 +31,8 @@ export async function ensureGamesSchema(pool) {
     -- their account (games/archive.js).
     ALTER TABLE games ADD COLUMN IF NOT EXISTS user_id TEXT;
     ALTER TABLE games ADD COLUMN IF NOT EXISTS user_name TEXT;
+    -- A signed-in player's games still going ("Your games", the 3-game cap).
+    CREATE INDEX IF NOT EXISTS idx_games_user_active ON games(user_id) WHERE status = 'active';
   `);
 }
 
@@ -102,6 +104,45 @@ export async function findIdleGames(pool, idleMinutes, limit = 200) {
      WHERE status = 'active' AND user_id IS NOT NULL AND updated_at < now() - make_interval(mins => $1)
      ORDER BY updated_at LIMIT $2`,
     [idleMinutes, limit],
+  );
+  return rows;
+}
+
+// Unfinished games with a server clock (games/botClock.js) where it's the
+// player's turn - the timeout sweep checks each one's time. At most `limit`.
+export async function findClockedGames(pool, limit = 500) {
+  const { rows } = await pool.query(
+    `SELECT id, state, version, user_id, user_name FROM games
+     WHERE status = 'active' AND state ? 'clock' AND (state->>'currentPlayer') = '1'
+     ORDER BY updated_at LIMIT $1`,
+    [limit],
+  );
+  return rows;
+}
+
+// Unfinished clocked games stuck on Wally's turn for over `seconds` - the
+// browser asks for his reply, so this is a tab closed right after your move
+// (or before his opening one). abandoned.js plays them. At most `limit`.
+export async function findOverdueBotTurns(pool, seconds, limit = 100) {
+  const { rows } = await pool.query(
+    `SELECT id, state, version, user_id, user_name FROM games
+     WHERE status = 'active' AND state ? 'clock' AND (state->>'currentPlayer') = '2'
+       AND updated_at < now() - make_interval(secs => $1)
+     ORDER BY updated_at LIMIT $2`,
+    [seconds, limit],
+  );
+  return rows;
+}
+
+// A signed-in player's unfinished games against a bot that have a server
+// clock (so not the Daily, and not games from before the clock), oldest
+// first - "Your games" and the 3-game cap (routes.js).
+export async function findActiveGamesForUser(pool, userId) {
+  const { rows } = await pool.query(
+    `SELECT id, state, version, user_id, user_name, mode, opponent_id FROM games
+     WHERE status = 'active' AND user_id = $1 AND mode <> 'daily' AND state ? 'clock'
+     ORDER BY created_at`,
+    [userId],
   );
   return rows;
 }

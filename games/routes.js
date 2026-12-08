@@ -29,11 +29,14 @@ import {
 } from './engine.js';
 import { toClientSnapshot } from './view.js';
 import { runBotTurn, summarizeBotMove, BotUnavailableError } from './bot.js';
+import { botReply } from './botReply.js';
+import { applyHumanInchPlay, applyHumanInchExchange } from './inch.js';
 import { classicDeal, dailyDeal, isDailyAvailable, isPlayableDailyDate } from './daily.js';
 import { isValidWord, SUPPORTED_GAME_LEXICONS } from './dictionary.js';
-import { insertGame, loadGame, saveGame, markGameCheese } from './repo.js';
+import { insertGame, loadGame, saveGame, markGameCheese, findActiveGamesForUser } from './repo.js';
 import { markCheese } from './cheese.js';
 import { archiveBotGame } from './abandoned.js';
+import { parseClockSettings, newBotClock, isOutOfTime, settleClock, endOnTime, botClockView } from './botClock.js';
 import { getRequestUser, publicUser } from '../auth/mount.js';
 import { isAuthOrigin } from '../auth/auth.js';
 import { OPPONENTS, DEFAULT_OPPONENT_ID } from '../rules/opponents.js';
@@ -42,7 +45,7 @@ import {
   afterDrawbackMove, DrawbacksUnavailableError, DRAWBACK_IDS,
 } from './drawbacks.js';
 
-const MODES = ['classic', 'daily', 'drawbacks'];
+const MODES = ['classic', 'daily', 'drawbacks', 'inch'];
 const OPPONENT_IDS = OPPONENTS.map(o => o.id);
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const MOVE_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
@@ -101,22 +104,32 @@ function parseMoveMeta(body) {
   return { clientMoveId, expectedVersion };
 }
 
-// Loads the game and checks the token in constant time. Missing game and
-// wrong token are deliberately the same 404. The token comes in the
+// Loads the game and checks it's yours: the game's token (checked in
+// constant time), or - for a signed-in player's own game - your sign-in, so
+// you can pick it back up on any device ("Your games"). Missing game and
+// not yours are deliberately the same 404. The token comes in the
 // X-Game-Token header or, for "simple" requests, as body.token.
-async function loadOwnedGame(pool, req) {
+// signedIn: () => Promise<{ userId } | null>.
+async function loadOwnedGame(pool, req, signedIn) {
   const { id } = req.params;
-  const token = req.get('X-Game-Token') ?? req.body?.token;
-  if (!UUID_RE.test(id) || typeof token !== 'string' || token.length < 20 || token.length > 100) {
-    throw new HttpError(404, { error: 'game_not_found' });
-  }
+  const notFound = () => new HttpError(404, { error: 'game_not_found' });
+  if (!UUID_RE.test(id)) throw notFound();
   const row = await loadGame(pool, id);
-  const given = hashToken(token);
-  if (!row || row.token_hash.length !== given.length || !crypto.timingSafeEqual(row.token_hash, given)) {
-    throw new HttpError(404, { error: 'game_not_found' });
+  if (!row) throw notFound();
+  const token = req.get('X-Game-Token') ?? req.body?.token;
+  if (typeof token === 'string' && token.length >= 20 && token.length <= 100) {
+    const given = hashToken(token);
+    if (row.token_hash.length === given.length && crypto.timingSafeEqual(row.token_hash, given)) return row;
   }
-  return row;
+  if (row.user_id) {
+    const player = await signedIn();
+    if (player && player.userId === row.user_id) return row;
+  }
+  throw notFound();
 }
+
+// How many games against a bot a signed-in player may have going at once.
+export const MAX_ACTIVE_GAMES = 3;
 
 // Drawbacks: Go judges the drawback rules, so when it can't be reached a
 // human move can't be judged either - the same 503 a pending bot turn gets,
@@ -160,6 +173,7 @@ function humanSummary(state) {
     total: entry.total,
     placed: entry.placed,
     isBingo: !!entry.isBingo,
+    ...(entry.inchRank !== undefined ? { inchRank: entry.inchRank } : {}),
   };
 }
 
@@ -216,11 +230,6 @@ export function createGamesRouter(pool, { auth = null, archive = null } = {}) {
   // In memory: there's one API instance, and an unused one expires.
   const headStarts = new Map(); // `${gameId}:${version}` -> Promise<state>
   const HEAD_START_TTL_MS = 60_000;
-  const botReply = async (state) => {
-    let next = (await runBotTurn(state)).state;
-    next = await afterDrawbackMove(state, next);
-    return prepareHumanTurn(next);
-  };
   function startBotEarly(gameId, version, state) {
     if (state.ended || state.currentPlayer !== 2) return;
     const key = `${gameId}:${version}`;
@@ -236,13 +245,65 @@ export function createGamesRouter(pool, { auth = null, archive = null } = {}) {
     return reply ?? null;
   }
 
+  // You ran out of time while it was your turn (games/botClock.js): end the
+  // game as a timeout, save it, and return the new row values.
+  async function endOnTimeAndSave(row) {
+    const ended = endOnTime(row.state, Date.now());
+    const version = await saveGame(pool, row.id, row.version, ended);
+    if (version === null) {
+      const fresh = await loadGame(pool, row.id);
+      return { version: fresh.version, state: fresh.state };
+    }
+    archiveIfEnded(row, row.state, ended);
+    return { version, state: ended };
+  }
+
+  // A signed-in player's games still going, oldest first. Any that ran out
+  // of time are ended (and saved) on the way, so they're never listed or
+  // counted.
+  async function activeGamesFor(userId) {
+    const now = Date.now();
+    const rows = await findActiveGamesForUser(pool, userId);
+    const going = [];
+    for (const row of rows) {
+      if (row.state.ended) continue;
+      if (isOutOfTime(row.state, now)) { await endOnTimeAndSave(row); continue; }
+      going.push(row);
+    }
+    return going;
+  }
+
   const createLimiter = rateLimit({ windowMs: 60 * 60 * 1000, limit: 60, standardHeaders: 'draft-7', legacyHeaders: false });
   const moveLimiter = rateLimit({ windowMs: 60 * 1000, limit: 90, standardHeaders: 'draft-7', legacyHeaders: false });
+
+  // "Your games": a signed-in player's games against a bot still going, to
+  // pick back up (opened by sign-in - no token needed). 401 signed out.
+  router.get('/mine', moveLimiter, async (req, res, next) => {
+    try {
+      const player = await signedInPlayer(req);
+      if (!player) throw new HttpError(401, { error: 'sign_in_required' });
+      const now = Date.now();
+      const games = (await activeGamesFor(player.userId)).map((row) => ({
+        gameId: row.id,
+        mode: row.mode,
+        opponentId: row.opponent_id,
+        version: row.version,
+        yourScore: row.state.scores[1],
+        theirScore: row.state.scores[2],
+        yourTurn: row.state.currentPlayer === 1,
+        moves: row.state.history?.length ?? 0,
+        clock: botClockView(row.state, now),
+      }));
+      res.json({ games, max: MAX_ACTIVE_GAMES });
+    } catch (err) {
+      next(err);
+    }
+  });
 
   router.post('/', createLimiter, async (req, res, next) => {
     try {
       const { mode, lexicon = 'NWL23', opponentId = DEFAULT_OPPONENT_ID, dailyDate } = req.body ?? {};
-      if (!MODES.includes(mode)) throw bad('mode must be classic, daily or drawbacks');
+      if (!MODES.includes(mode)) throw bad('mode must be classic, daily, drawbacks or inch');
       if (!SUPPORTED_GAME_LEXICONS.includes(lexicon)) throw bad('unsupported lexicon');
       if (!OPPONENT_IDS.includes(opponentId)) throw bad('unknown opponent');
 
@@ -259,9 +320,21 @@ export function createGamesRouter(pool, { auth = null, archive = null } = {}) {
         deal = classicDeal();
       }
       const picks = mode === 'drawbacks' ? parseDrawbackPicks(req.body?.drawbackIds) : null;
-      if (mode === 'drawbacks') opponent = DEFAULT_OPPONENT_ID; // Drawbacks is always against Wally
+      if (mode === 'drawbacks' || mode === 'inch') opponent = DEFAULT_OPPONENT_ID; // Drawbacks and Inch are always against Wally
+      const clockSettings = parseClockSettings(req.body);
+      if (!clockSettings) throw bad('minutes must be 1-60 and overtimeMinutes 0-3');
+
+      // Signed in: at most MAX_ACTIVE_GAMES going at once (the Daily
+      // doesn't count). Guests can't come back to a game, so no cap.
+      const player = await signedInPlayer(req);
+      if (player && mode !== 'daily' && (await activeGamesFor(player.userId)).length >= MAX_ACTIVE_GAMES) {
+        throw new HttpError(409, { error: 'too_many_games', reason: `You already have ${MAX_ACTIVE_GAMES} games going. Finish one before starting another.` });
+      }
 
       let state = createState({ mode, lexicon, opponentId: opponent, dailyDate: date, ...deal });
+      // Your clock, kept here (games/botClock.js). If Wally moves first it
+      // starts when his move is saved.
+      state.clock = newBotClock(clockSettings, Date.now());
       if (mode === 'drawbacks') {
         state.drawbacks = createDrawbackState(picks);
         state = applyOpeningDeal(state);
@@ -270,7 +343,6 @@ export function createGamesRouter(pool, { auth = null, archive = null } = {}) {
       assertTileConservation(state);
       const id = crypto.randomUUID();
       const token = crypto.randomBytes(32).toString('base64url');
-      const player = await signedInPlayer(req);
       await insertGame(pool, { id, tokenHash: hashToken(token), mode, lexicon, opponentId: opponent, dailyDate: date, state, userId: player?.userId, userName: player?.userName });
       startBotEarly(id, 0, state);
       res.status(201).json({ gameId: id, token, state: toClientSnapshot(id, 0, state) });
@@ -284,7 +356,8 @@ export function createGamesRouter(pool, { auth = null, archive = null } = {}) {
   // ?peek=1: reveal Wally's drawback mid-game (the panel's "Peek (test)").
   const loadRoute = async (req, res, next) => {
     try {
-      const row = await loadOwnedGame(pool, req);
+      let row = await loadOwnedGame(pool, req, () => signedInPlayer(req));
+      if (isOutOfTime(row.state, Date.now())) row = { ...row, ...(await endOnTimeAndSave(row)) };
       res.json({ state: toClientSnapshot(row.id, row.version, row.state, { peek: req.query.peek === '1' }) });
     } catch (err) {
       next(err);
@@ -297,12 +370,17 @@ export function createGamesRouter(pool, { auth = null, archive = null } = {}) {
   // bot reply (if Go answers in time), save once, answer.
   async function humanMove(req, res, applyHuman) {
     const meta = parseMoveMeta(req.body);
-    const row = await loadOwnedGame(pool, req);
+    const row = await loadOwnedGame(pool, req, () => signedInPlayer(req));
 
     // A retry of a move that already landed (response lost on the way back):
     // answer with what was sent, refreshed to the current state.
     if (row.last_client_move_id === meta.clientMoveId && row.last_response) {
       return res.json({ ...row.last_response, state: toClientSnapshot(row.id, row.version, row.state) });
+    }
+    // Your time ran out before this move arrived: it's a loss on time.
+    if (isOutOfTime(row.state, Date.now())) {
+      const timedOut = await endOnTimeAndSave(row);
+      throw new HttpError(410, { error: 'game_over', state: toClientSnapshot(row.id, timedOut.version, timedOut.state) });
     }
     const current = toClientSnapshot(row.id, row.version, row.state);
     if (meta.expectedVersion !== row.version) {
@@ -315,8 +393,9 @@ export function createGamesRouter(pool, { auth = null, archive = null } = {}) {
       afterHuman = await afterDrawbackMove(row.state, afterHuman);
     } catch (err) {
       if (err instanceof MoveError) throw moveErrorToHttp(err, current);
-      if (err instanceof DrawbacksUnavailableError) {
-        console.error(`Game ${row.id}: drawbacks unavailable -`, err.message);
+      // Drawbacks and Inch need Go to judge or rank your move.
+      if (err instanceof DrawbacksUnavailableError || err instanceof BotUnavailableError) {
+        console.error(`Game ${row.id}: move generator unavailable -`, err.message);
         throw unavailable(current);
       }
       throw err;
@@ -344,6 +423,11 @@ export function createGamesRouter(pool, { auth = null, archive = null } = {}) {
       }
     }
     final = await prepareHumanTurn(final);
+    // Your clock: charged for this move; if Wally already replied, your next
+    // turn starts now (games/botClock.js).
+    const now = Date.now();
+    afterHuman = settleClock(row.state, afterHuman, now);
+    final = settleClock(row.state, final, now);
 
     // The save bumps the version by exactly one, so the reply (which carries
     // it) is built first and stored with the state in a single write - the
@@ -371,7 +455,9 @@ export function createGamesRouter(pool, { auth = null, archive = null } = {}) {
       const tiles = parseTiles(req.body?.tiles);
       await humanMove(req, res, (state) => {
         const isValid = (w) => isValidWord(state.lexicon, w);
-        return state.mode === 'drawbacks' ? applyHumanDrawbackPlay(state, tiles, isValid) : applyHumanPlay(state, tiles, isValid);
+        if (state.mode === 'drawbacks') return applyHumanDrawbackPlay(state, tiles, isValid);
+        if (state.mode === 'inch') return applyHumanInchPlay(state, tiles, isValid);
+        return applyHumanPlay(state, tiles, isValid);
       });
     } catch (err) {
       next(err);
@@ -381,9 +467,11 @@ export function createGamesRouter(pool, { auth = null, archive = null } = {}) {
   router.post('/:id/exchange', moveLimiter, async (req, res, next) => {
     try {
       const letters = parseExchangeLetters(req.body?.tiles);
-      await humanMove(req, res, (state) => (state.mode === 'drawbacks'
-        ? applyHumanDrawbackExchange(state, letters)
-        : applyExchange(state, 1, letters)));
+      await humanMove(req, res, (state) => {
+        if (state.mode === 'drawbacks') return applyHumanDrawbackExchange(state, letters);
+        if (state.mode === 'inch') return applyHumanInchExchange(state, letters);
+        return applyExchange(state, 1, letters);
+      });
     } catch (err) {
       next(err);
     }
@@ -399,7 +487,14 @@ export function createGamesRouter(pool, { auth = null, archive = null } = {}) {
 
   router.post('/:id/resign', moveLimiter, async (req, res, next) => {
     try {
-      const row = await loadOwnedGame(pool, req);
+      const row = await loadOwnedGame(pool, req, () => signedInPlayer(req));
+      // Out of time (the browser saying so, or the server's own clock): a
+      // loss on time, with the server's overtime penalty.
+      if (row.state.clock && !row.state.ended && row.state.currentPlayer === 1
+        && (req.body?.reason === 'timeout' || isOutOfTime(row.state, Date.now()))) {
+        const timedOut = await endOnTimeAndSave(row);
+        return res.json({ state: toClientSnapshot(row.id, timedOut.version, timedOut.state) });
+      }
       let ended;
       try {
         ended = applyResign(row.state);
@@ -413,6 +508,7 @@ export function createGamesRouter(pool, { auth = null, archive = null } = {}) {
       // game" (games/abandoned.js).
       if (req.body?.reason === 'timeout') ended = { ...ended, endReason: 'timeout' };
       if (req.body?.reason === 'abandoned') ended = { ...ended, endReason: 'abandoned' };
+      ended = settleClock(row.state, ended, Date.now());
       const newVersion = await saveGame(pool, row.id, row.version, ended);
       if (newVersion === null) throw new HttpError(409, { error: 'version_conflict' });
       archiveIfEnded(row, row.state, ended);
@@ -426,7 +522,7 @@ export function createGamesRouter(pool, { auth = null, archive = null } = {}) {
   // the game is cheese. Nothing happens once it's over.
   router.post('/:id/cheese', moveLimiter, async (req, res, next) => {
     try {
-      const row = await loadOwnedGame(pool, req);
+      const row = await loadOwnedGame(pool, req, () => signedInPlayer(req));
       if (markCheese(row.state, 1) === row.state) return res.json({ cheese: !!row.state.cheese?.[1] });
       // No version bump - see markGameCheese.
       res.json({ cheese: await markGameCheese(pool, row.id) });
@@ -439,7 +535,7 @@ export function createGamesRouter(pool, { auth = null, archive = null } = {}) {
   // or a retry after Go was unreachable. 409 if it isn't the bot's turn.
   router.post('/:id/bot-turn', moveLimiter, async (req, res, next) => {
     try {
-      const row = await loadOwnedGame(pool, req);
+      const row = await loadOwnedGame(pool, req, () => signedInPlayer(req));
       const current = toClientSnapshot(row.id, row.version, row.state);
       if (row.state.ended) throw new HttpError(410, { error: 'game_over', state: current });
       if (row.state.currentPlayer !== 2) throw new HttpError(409, { error: 'not_bots_turn', state: current });
@@ -456,6 +552,7 @@ export function createGamesRouter(pool, { auth = null, archive = null } = {}) {
         throw err;
       }
       assertTileConservation(final);
+      final = settleClock(row.state, final, Date.now()); // your turn starts now
       const newVersion = await saveGame(pool, row.id, row.version, final);
       if (newVersion === null) {
         const fresh = await loadGame(pool, row.id);

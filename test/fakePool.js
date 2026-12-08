@@ -54,6 +54,32 @@ export function createFakePool() {
         row.cheeseKept = row.state.cheese;
         return { rows: [], rowCount: 1 };
       }
+      if (s.startsWith('SELECT id, state, version, user_id, user_name, mode, opponent_id FROM games')) {
+        const [userId] = params;
+        const mine = [...rows.values()]
+          .filter((r) => r.status === 'active' && r.user_id === userId && r.mode !== 'daily' && r.state?.clock)
+          .map((r) => ({ id: r.id, state: jsonClone(r.state), version: r.version, user_id: r.user_id, user_name: r.user_name, mode: r.mode, opponent_id: r.opponent_id }));
+        return { rows: mine };
+      }
+      if (s.startsWith("SELECT id, state, version, user_id, user_name FROM games WHERE status = 'active' AND state ? 'clock' AND (state->>'currentPlayer') = '2'")) {
+        const [seconds, limit] = params;
+        const cutoff = Date.now() - seconds * 1000;
+        const overdue = [...rows.values()]
+          .filter((r) => r.status === 'active' && r.state?.clock && r.state.currentPlayer === 2 && r.updated_at < cutoff)
+          .sort((a, b) => a.updated_at - b.updated_at)
+          .slice(0, limit)
+          .map((r) => ({ id: r.id, state: jsonClone(r.state), version: r.version, user_id: r.user_id, user_name: r.user_name }));
+        return { rows: overdue };
+      }
+      if (s.startsWith("SELECT id, state, version, user_id, user_name FROM games WHERE status = 'active' AND state ? 'clock'")) {
+        const [limit] = params;
+        const clocked = [...rows.values()]
+          .filter((r) => r.status === 'active' && r.state?.clock && r.state.currentPlayer === 1)
+          .sort((a, b) => a.updated_at - b.updated_at)
+          .slice(0, limit)
+          .map((r) => ({ id: r.id, state: jsonClone(r.state), version: r.version, user_id: r.user_id, user_name: r.user_name }));
+        return { rows: clocked };
+      }
       if (s.startsWith('SELECT id, state, version, user_id, user_name FROM games')) {
         const [idleMinutes, limit] = params;
         const cutoff = Date.now() - idleMinutes * 60_000;

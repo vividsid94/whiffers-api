@@ -39,7 +39,14 @@ const app = express();
 // Saved games in memory: kept as long as this process.
 const archive = createMemoryArchive();
 mountAuth(app, auth, process.env, { archive });
-app.use('/games', createGamesRouter(createFakePool(), { auth, archive }));
+const gamesPool = createFakePool();
+app.use('/games', createGamesRouter(gamesPool, { auth, archive }));
+// Games end when your clock runs out (games/botClock.js), as on the real server.
+const { finishTimedOutGames, playOverdueBotTurns } = await import('../games/abandoned.js');
+setInterval(() => {
+  finishTimedOutGames(gamesPool, archive).then((n) => { if (n) console.log('ended ' + n + ' games on time'); });
+  playOverdueBotTurns(gamesPool, archive).then((n) => { if (n) console.log('Wally answered ' + n + ' waiting games'); });
+}, 15 * 1000).unref();
 // Multiplayer (mp/) on an in-memory store: games last as long as this process.
 const multiplayer = createMultiplayer({ store: createMemoryStore(), auth, isAllowedOrigin, archive });
 app.use('/mp', multiplayer.router);

@@ -12,9 +12,11 @@
 // in a multiplayer game without knowing which seat it's in.
 
 import { alphabetizeRack } from '../rules/rack.js';
+import { botClockView } from './botClock.js';
 
 // opts.seat: whose side to show (1 or 2). opts.peek (Drawbacks): reveal the
-// opponent's drawback mid-game (bot games' Testing peek).
+// opponent's drawback mid-game (bot games' Testing peek). opts.now: when,
+// for a bot game's clock (default: now).
 export function toClientSnapshot(gameId, version, state, opts = {}) {
   const me = opts.seat === 2 ? 2 : 1;
   const opp = me === 1 ? 2 : 1;
@@ -51,6 +53,8 @@ export function toClientSnapshot(gameId, version, state, opts = {}) {
     opponentMood: state.opponentMood,
     // Who used help this game (games/cheese.js).
     cheese: { you: !!state.cheese?.[me], opponent: !!state.cheese?.[opp] },
+    // A bot game's clock (games/botClock.js); multiplayer sends its own.
+    clock: state.clock && !state.multiplayer ? botClockView(state, opts.now ?? Date.now()) : undefined,
   };
 }
 
@@ -137,6 +141,7 @@ function toClientHistoryEntry(h, state, me, reveal, hiddenSoFar = 0) {
   };
   if (h.stepIn) entry.stepIn = true;
   if (h.ghosted) entry.ghosted = true; // Ghostly Presence turned this play's score to 0
+  if (h.inchRank !== undefined) entry.inchRank = h.inchRank; // Inch: the move's rank (null = past 40th)
   if (!isOpp || reveal) {
     if (h.rack !== undefined) entry.rack = h.rack;
     if (h.exchanged) entry.exchanged = h.exchanged;
