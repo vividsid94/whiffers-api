@@ -12,6 +12,8 @@ import { readUserData, writeUserData, MAX_DATA_BYTES } from './userData.js';
 import { cleanResult, recordPuzzleResult, readPuzzleStats, createPuzzleLimiter } from './puzzles.js';
 import { summaryFor, detailFor } from '../games/archive.js';
 import { profileStats } from '../games/profile.js';
+import { friendshipsFor } from './friends.js';
+import { unlocksFromLines } from './unlocks.js';
 
 // Paths that need credentialed CORS instead of the app's open CORS.
 export const isAuthPath = (path) => path.startsWith('/api/auth') || path === '/me' || path.startsWith('/me/');
@@ -111,6 +113,30 @@ export function mountAuth(app, auth, env = process.env, { archive = null } = {})
   const withClientIp = (req, _res, next) => { req.headers[CLIENT_IP_HEADER] = req.ip || ''; next(); };
   app.all('/api/auth/*splat', corsMiddleware, withClientIp, toNodeHandler(auth));
 
+  // Unlocks the server can prove (auth/unlocks.js), folded into the player's
+  // saved unlocks so each keeps the time it was first earned. Returns the
+  // saved progress as it now stands.
+  async function refreshUnlocks(userId) {
+    const stored = await readUserData(auth, userId);
+    const [lines, puzzles, friends] = await Promise.all([
+      archive ? archive.linesForUser(userId) : [],
+      readPuzzleStats(auth, userId),
+      friendshipsFor(auth, userId).catch(() => []),
+    ]);
+    const since = friends.filter((f) => f.relation === 'friends').map((f) => f.at).filter(Number.isFinite).sort((a, b) => a - b)[0];
+    const earned = unlocksFromLines(lines, { hwr: stored.data.hwr, puzzles, friendsSince: since ? new Date(since).toISOString() : null });
+    const fresh = Object.entries(earned).filter(([id]) => !stored.data.unlocks?.[id]);
+    if (!fresh.length) return stored;
+    const add = Object.fromEntries(fresh.map(([id, at]) => [id, { at, seen: false }]));
+    try {
+      return await writeUserData(auth, userId, { unlocks: add });
+    } catch (err) {
+      // Showing them matters more than storing them: store next time.
+      console.error('saving unlocks failed:', err.message);
+      return { ...stored, data: { ...stored.data, unlocks: { ...stored.data.unlocks, ...add } } };
+    }
+  }
+
   const me = express.Router();
   me.use(corsMiddleware);
   me.get('/', optionalUser(auth), (req, res) => res.json({ user: publicUser(req.user) }));
@@ -118,7 +144,7 @@ export function mountAuth(app, auth, env = process.env, { archive = null } = {})
   // Saved progress (userData.js). PUT merges with what's stored, so two
   // devices can't wipe each other's progress; both return the result.
   me.get('/data', requireUser(auth), async (req, res) => {
-    try { res.json(await readUserData(auth, req.user.id)); } catch (err) {
+    try { res.json(await refreshUnlocks(req.user.id)); } catch (err) {
       console.error('GET /me/data failed:', err.message);
       res.status(500).json({ error: 'Could not load saved progress' });
     }
@@ -199,13 +225,17 @@ export function mountAuth(app, auth, env = process.env, { archive = null } = {})
       // Heads Will Roll: best score and which exhibits they've collected
       // (from their saved progress). Only ids and dates - the page decides
       // what a visitor may see of each.
-      const hwr = (await readUserData(auth, user.id)).data.hwr;
+      const saved = (await refreshUnlocks(user.id)).data;
+      const hwr = saved.hwr;
+      // Unlocks: ids and dates only - the page hides secrets the visitor
+      // hasn't found themselves.
+      const unlocks = Object.entries(saved.unlocks ?? {}).map(([id, e]) => ({ id, at: e.at })).sort((a, b) => b.at.localeCompare(a.at));
       const museum = {
         best: hwr?.best ?? 0,
         exhibits: Object.entries(hwr?.exhibits ?? {}).map(([id, e]) => ({ id, at: e.at })).sort((a, b) => b.at.localeCompare(a.at)),
       };
       const puzzles = await readPuzzleStats(auth, user.id);
-      res.json({ profile: { username: publicUser(user).username, joinedAt: joined }, stats: await withCurrentNames(auth, profileStats(lines)), museum, puzzles });
+      res.json({ profile: { username: publicUser(user).username, joinedAt: joined }, stats: await withCurrentNames(auth, profileStats(lines)), museum, puzzles, unlocks });
     } catch (err) {
       console.error('GET /profiles/:username failed:', err.message);
       res.status(500).json({ error: 'Could not load that profile' });

@@ -10,6 +10,7 @@
 //   settings: { theme: 'light'|'dark', soundMuted: boolean }
 //   streak:   { win: number }
 //   hwr:      { best: number, exhibits: { [id]: { at: ISO, seen: boolean } } }
+//   unlocks:  { [id]: { at: ISO, seen: boolean } }   (auth/unlocks.js)
 //   social:   { showOnline, allowChallenges, challengesFrom, requestsFrom, blocked: [userId] }
 //             (direct challenges, mp/challenges.js) - changed only through
 //             its own routes, never by a device's saved-progress sync
@@ -55,7 +56,29 @@ export function cleanData(input) {
     }
     out.hwr = { best: num(input.hwr.best), exhibits };
   }
+  if (isObj(input.unlocks)) out.unlocks = cleanStamps(input.unlocks, 300);
   if (isObj(input.social)) out.social = cleanSocial(input.social);
+  return out;
+}
+
+// { [id]: { at, seen } } - ids are short slugs.
+function cleanStamps(input, max) {
+  const out = {};
+  for (const [id, e] of Object.entries(input).slice(0, max)) {
+    if (!/^[a-z0-9-]{1,40}$/.test(id) || !isObj(e)) continue;
+    const at = typeof e.at === 'string' && !Number.isNaN(Date.parse(e.at)) ? e.at : new Date().toISOString();
+    out[id] = { at, seen: e.seen === true };
+  }
+  return out;
+}
+
+// Never loses one: every id from both, the earliest time, "seen" if either.
+export function mergeStamps(a = {}, b = {}) {
+  const out = { ...a };
+  for (const [id, e] of Object.entries(b)) {
+    const prev = out[id];
+    out[id] = prev ? { at: prev.at < e.at ? prev.at : e.at, seen: prev.seen || e.seen } : e;
+  }
   return out;
 }
 
@@ -102,6 +125,7 @@ export function mergeData(stored, incoming) {
     }
     out.hwr = { best: Math.max(a.hwr?.best ?? 0, b.hwr?.best ?? 0), exhibits };
   }
+  if (a.unlocks || b.unlocks) out.unlocks = mergeStamps(a.unlocks, b.unlocks);
   return out;
 }
 

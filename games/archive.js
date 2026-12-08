@@ -21,6 +21,7 @@
 // memory for tests and local dev.
 
 import { toClientSnapshot } from './view.js';
+import { featsForSeat } from '../auth/unlocks.js';
 
 export const GUEST_NAME = 'Guest';
 const clone = (v) => (v == null ? v : JSON.parse(JSON.stringify(v)));
@@ -116,9 +117,15 @@ export function createPgArchive(pool) {
       );
       const lines = [];
       for (const row of rows) {
-        if (row.line) { lines.push(row.line); continue; }
-        const record = await this.getForUser(userId, row.id); // saved before lines existed
-        if (record) lines.push(lineFor(record, userId));
+        if (row.line?.feats) { lines.push(row.line); continue; }
+        // Saved before lines existed, or before lines carried unlock feats:
+        // work it out from the whole game once and store it.
+        const record = await this.getForUser(userId, row.id);
+        if (!record) continue;
+        const line = lineFor(record, userId);
+        lines.push(line);
+        const col = record.seats[1]?.userId === userId ? 'seat1_line' : 'seat2_line';
+        await pool.query(`UPDATE finished_games SET ${col} = $1 WHERE id = $2`, [line, row.id]).catch(() => {});
       }
       return lines;
     },
@@ -198,7 +205,9 @@ export function lineForSeat(record, me) {
     if (typeof h.total === 'number') totals[h.player] = h.total;
     worst = Math.max(worst, totals[me === 1 ? 2 : 1] - totals[me]);
   }
-  return { ...summary, bestPlay, comeback: summary.result === 'win' ? worst : 0 };
+  // feats/drawback: for unlocks (auth/unlocks.js), worked out once here.
+  const drawback = record.state.drawbacks?.ids?.[me] ?? null;
+  return { ...summary, bestPlay, comeback: summary.result === 'win' ? worst : 0, drawback, feats: featsForSeat(record, me) };
 }
 
 // The whole game for replay, from your side (everything is revealed: the
