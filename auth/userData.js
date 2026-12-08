@@ -11,6 +11,7 @@
 //   streak:   { win: number }
 //   hwr:      { best: number, exhibits: { [id]: { at: ISO, seen: boolean } } }
 //   unlocks:  { [id]: { at: ISO, seen: boolean } }   (auth/unlocks.js)
+//   unlockCounts: { [key]: number }   counters for "do X N times" eggs
 //   social:   { showOnline, allowChallenges, challengesFrom, requestsFrom, blocked: [userId] }
 //             (direct challenges, mp/challenges.js) - changed only through
 //             its own routes, never by a device's saved-progress sync
@@ -57,11 +58,20 @@ export function cleanData(input) {
     out.hwr = { best: num(input.hwr.best), exhibits };
   }
   if (isObj(input.unlocks)) out.unlocks = cleanStamps(input.unlocks, 300);
+  if (isObj(input.unlockCounts)) out.unlockCounts = cleanCounts(input.unlockCounts);
   if (isObj(input.social)) out.social = cleanSocial(input.social);
   return out;
 }
 
 // { [id]: { at, seen } } - ids are short slugs.
+function cleanCounts(input) {
+  const out = {};
+  for (const [key, n] of Object.entries(input).slice(0, 30)) {
+    if (/^[a-z0-9-]{1,40}$/.test(key)) out[key] = Math.min(num(n), 1e9);
+  }
+  return out;
+}
+
 function cleanStamps(input, max) {
   const out = {};
   for (const [id, e] of Object.entries(input).slice(0, max)) {
@@ -126,6 +136,11 @@ export function mergeData(stored, incoming) {
     out.hwr = { best: Math.max(a.hwr?.best ?? 0, b.hwr?.best ?? 0), exhibits };
   }
   if (a.unlocks || b.unlocks) out.unlocks = mergeStamps(a.unlocks, b.unlocks);
+  // Counters only go up: the higher of the two (two devices can't add up).
+  if (a.unlockCounts || b.unlockCounts) {
+    out.unlockCounts = { ...a.unlockCounts };
+    for (const [k, n] of Object.entries(b.unlockCounts ?? {})) out.unlockCounts[k] = Math.max(out.unlockCounts[k] ?? 0, n);
+  }
   return out;
 }
 
