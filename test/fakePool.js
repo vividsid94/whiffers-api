@@ -80,16 +80,6 @@ export function createFakePool() {
           .map((r) => ({ id: r.id, state: jsonClone(r.state), version: r.version, user_id: r.user_id, user_name: r.user_name }));
         return { rows: clocked };
       }
-      if (s.startsWith('SELECT id, state, version, user_id, user_name FROM games')) {
-        const [idleMinutes, limit] = params;
-        const cutoff = Date.now() - idleMinutes * 60_000;
-        const idle = [...rows.values()]
-          .filter((r) => r.status === 'active' && r.user_id != null && r.updated_at < cutoff)
-          .sort((a, b) => a.updated_at - b.updated_at)
-          .slice(0, limit)
-          .map((r) => ({ id: r.id, state: jsonClone(r.state), version: r.version, user_id: r.user_id, user_name: r.user_name }));
-        return { rows: idle };
-      }
       throw new Error(`fakePool: unexpected query: ${s.slice(0, 60)}`);
     },
   };

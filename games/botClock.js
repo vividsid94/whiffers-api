@@ -10,8 +10,8 @@
 // the moment his move is saved.
 //
 // state.clock = mp/clock.js's { initialMs, overtimeMs, remaining: { 1, 2 },
-// turnStartedAt } (remaining[2] is unused). Games created before this have
-// no clock and are left to the old idle rule (abandoned.js).
+// turnStartedAt } (remaining[2] is unused). Every game has one; the odd game
+// from before it (no clock) is only deleted by the 14-day cleanup (repo.js).
 
 import { createClock, chargeMove, timeLeft, isFlagged, overtimePenalty } from '../mp/clock.js';
 import { determineWinner } from '../rules/gameEnd.js';

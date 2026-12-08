@@ -96,18 +96,6 @@ export async function markGameCheese(pool, id) {
   return rowCount > 0;
 }
 
-// Unfinished games of signed-in players that nobody has touched for
-// `idleMinutes` (games/abandoned.js finishes them). At most `limit` per run.
-export async function findIdleGames(pool, idleMinutes, limit = 200) {
-  const { rows } = await pool.query(
-    `SELECT id, state, version, user_id, user_name FROM games
-     WHERE status = 'active' AND user_id IS NOT NULL AND updated_at < now() - make_interval(mins => $1)
-     ORDER BY updated_at LIMIT $2`,
-    [idleMinutes, limit],
-  );
-  return rows;
-}
-
 // Unfinished games with a server clock (games/botClock.js) where it's the
 // player's turn - the timeout sweep checks each one's time. At most `limit`.
 export async function findClockedGames(pool, limit = 500) {

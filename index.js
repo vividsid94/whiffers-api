@@ -15,7 +15,7 @@ import { createMultiplayer } from './mp/routes.js';
 import { createPgStore, ensureMultiplayerSchema } from './mp/store.js';
 import { createPgArchive, ensureArchiveSchema } from './games/archive.js';
 import { ensureGamesSchema, cleanupGames } from './games/repo.js';
-import { finishAbandonedGames, finishTimedOutGames, playOverdueBotTurns } from './games/abandoned.js';
+import { finishTimedOutGames, playOverdueBotTurns } from './games/abandoned.js';
 import { preloadDictionaries } from './games/dictionary.js';
 import { createAuth } from './auth/auth.js';
 import { mountAuth, isAuthPath, ensureAuthSchema } from './auth/mount.js';
@@ -1067,10 +1067,9 @@ setInterval(runGameCleanup, 24 * 60 * 60 * 1000).unref();
 // Games against a bot end when your clock runs out, tab open or not
 // (games/botClock.js) - checked every minute; Wally answers any move left
 // waiting for his reply (a tab closed straight after it), so your clock
-// starts again. Games from before the server clock still end after an hour
-// idle as "Left the game" (games/abandoned.js).
-const runAbandonedSweep = () => Promise.all([finishTimedOutGames(pool, archive), finishAbandonedGames(pool, archive), playOverdueBotTurns(pool, archive)])
-  .then(([t, a, b]) => { if (t) console.log(`Ended ${t} games on time`); if (a) console.log(`Finished ${a} abandoned games`); if (b) console.log(`Wally answered ${b} waiting games`); })
+// starts again (games/abandoned.js).
+const runAbandonedSweep = () => Promise.all([finishTimedOutGames(pool, archive), playOverdueBotTurns(pool, archive)])
+  .then(([t, b]) => { if (t) console.log(`Ended ${t} games on time`); if (b) console.log(`Wally answered ${b} waiting games`); })
   .catch((err) => console.error('Game timeout sweep failed:', err.message));
 runAbandonedSweep();
 setInterval(runAbandonedSweep, 60 * 1000).unref();

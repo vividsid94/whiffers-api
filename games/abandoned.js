@@ -1,36 +1,16 @@
-// Games against a bot that nobody's playing any more.
-//
-// Now: your clock is kept by the server (games/botClock.js), so a game you
-// walk away from simply runs out of time. finishTimedOutGames ends those as
-// timeouts (saved to your profile if you're signed in).
-//
-// Before the server clock - and still for games created before it, which
-// have no clock: games against a bot that a signed-in player walked away from. The clock
-// in those games runs in the browser, so once the tab is closed nothing ends
-// them - and an unfinished game is never saved to the profile, which would
-// let someone dodge a loss just by leaving. So:
-//   - the browser resigns the old game when you start another mid-game
-//     (reason 'abandoned', games/routes.js /resign), and
-//   - this sweep finishes any game a signed-in player hasn't touched for
-//     IDLE_MINUTES - longer than any clock could last while the tab was open
-//     (a 20-minute clock plus overtime), so a game still being played is
-//     never caught.
-// Either way the game ends as 'abandoned' ("Left the game" on the profile):
-// a loss for the player, like resigning.
+// Games against a bot that nobody's playing any more. Your clock is kept by
+// the server (games/botClock.js), so a game you walk away from simply runs
+// out of time: finishTimedOutGames ends those as timeouts (saved to your
+// profile if you're signed in), and playOverdueBotTurns answers a move left
+// waiting for Wally's reply so your clock starts again. (The old 60-minute
+// idle rule, for games from before the server clock, is gone.)
 
-import { applyResign, assertTileConservation } from './engine.js';
-import { saveGame, findIdleGames, findClockedGames, findOverdueBotTurns } from './repo.js';
+import { assertTileConservation } from './engine.js';
+import { saveGame, findClockedGames, findOverdueBotTurns } from './repo.js';
 import { isOutOfTime, endOnTime, settleClock } from './botClock.js';
 import { botReply } from './botReply.js';
 import { saveFinished } from './archive.js';
 import { OPPONENTS } from '../rules/opponents.js';
-
-export const IDLE_MINUTES = 60;
-
-// The game ended because the player left: their resignation, recorded as such.
-export function endAsAbandoned(state) {
-  return { ...applyResign(state, 1), endReason: 'abandoned' };
-}
 
 // A just-finished bot game with a signed-in player, saved to their account.
 // row: { id, user_id, user_name }.
@@ -94,17 +74,3 @@ export async function playOverdueBotTurns(pool, archive, { seconds = OVERDUE_BOT
   return played;
 }
 
-// Games from before the server clock only: finishes every idle one a
-// signed-in player left behind. Returns how many.
-export async function finishAbandonedGames(pool, archive, { idleMinutes = IDLE_MINUTES } = {}) {
-  let finished = 0;
-  for (const row of await findIdleGames(pool, idleMinutes)) {
-    if (row.state?.ended || row.state?.clock) continue;
-    const ended = endAsAbandoned(row.state);
-    // Compare-and-swap: a move landing at the same moment wins.
-    if ((await saveGame(pool, row.id, row.version, ended)) === null) continue;
-    archiveBotGame(archive, row, ended);
-    finished++;
-  }
-  return finished;
-}
