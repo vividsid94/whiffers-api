@@ -12,6 +12,7 @@ import {
 } from './annotated/gcg.js';
 import { createGamesRouter, isAllowedOrigin } from './games/routes.js';
 import { createSlots } from './games/slots.js';
+import { createEngineRouter } from './engine/routes.js';
 import { createMultiplayer } from './mp/routes.js';
 import { createPgStore, ensureMultiplayerSchema } from './mp/store.js';
 import { createPgArchive, ensureArchiveSchema } from './games/archive.js';
@@ -157,7 +158,7 @@ else console.warn('BETTER_AUTH_SECRET not set - accounts are off');
 // /games has its own CORS allowlist, body limit and rate limits
 // (games/routes.js), and the account routes have theirs (above); everything
 // else keeps the open, read-mostly setup.
-const notGames = (middleware) => (req, res, next) => (req.path.startsWith('/games') || req.path.startsWith('/mp') || isAuthPath(req.path) ? next() : middleware(req, res, next));
+const notGames = (middleware) => (req, res, next) => (req.path.startsWith('/games') || req.path.startsWith('/mp') || req.path.startsWith('/engine') || isAuthPath(req.path) ? next() : middleware(req, res, next));
 app.use(notGames(cors()));
 // POST /registry carries a GCG transcript - a 1MB cap is generous headroom
 // (real games top out well under 100KB) while still bounding request size.
@@ -174,6 +175,8 @@ app.post('/registry', adminLimiter);
 const mpStore = createPgStore(pool);
 const slots = createSlots({ gamesPool: pool, mpStore });
 app.use('/games', createGamesRouter(pool, { auth, archive, slots }));
+// The move generator's expensive calls, gated by sign-in (engine/).
+app.use('/engine', createEngineRouter({ auth }));
 // Multiplayer (mp/, MULTIPLAYER_PLAN.md): its own CORS and body parsing.
 const multiplayer = createMultiplayer({ store: mpStore, auth, isAllowedOrigin, archive, slots });
 app.use('/mp', multiplayer.router);

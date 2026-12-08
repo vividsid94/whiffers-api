@@ -2,7 +2,7 @@
 // slow, HTTP error) is a BotUnavailableError: the caller holds the game
 // rather than guessing (bot.js, inch.js).
 
-import { buildBoardForRequest, GO_SERVICE_URL } from '../rules/boardRequest.js';
+import { buildBoardForRequest, GO_SERVICE_URL, goHeaders } from '../rules/boardRequest.js';
 
 const GO_TIMEOUT_MS = 12000;
 
@@ -13,7 +13,7 @@ export async function postGo(path, body) {
   try {
     response = await fetch(`${GO_SERVICE_URL}${path}`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: goHeaders(), // the internal key, should these calls ever be locked too
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(GO_TIMEOUT_MS),
     });
