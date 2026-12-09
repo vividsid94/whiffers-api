@@ -378,7 +378,12 @@ function ensureRolls(state) {
   const id = state.drawbacks.ids[state.currentPlayer];
   if (state.drawbacks.rolls[turnIndex] || !ROLLED.has(id)) return state;
   const roll = {};
-  if (id === QUOTA) roll.quota = [1 + randomInt(7), 1 + randomInt(7)];
+  if (id === QUOTA) {
+    // Two different numbers, 1-7.
+    const a = 1 + randomInt(7);
+    const b = 1 + randomInt(6);
+    roll.quota = [a, b >= a ? b + 1 : b];
+  }
   if (id === DROP_ZONE) roll.quadrant = randomInt(4);
   if (id === FLAVOR_OF_THE_DAY) roll.flavor = BONUS_KINDS[randomInt(BONUS_KINDS.length)];
   if (PEER_PRESSURE_HIGHLIGHT[id]) {
@@ -531,15 +536,9 @@ export async function applyHumanDrawbackPlay(state, tiles, isValidWord, player =
   return ready.multiplayer ? hideScoreCut(next, player, judged.proposed, scored) : next;
 }
 
+// Any exchange is allowed under every drawback (so is a pass) - no check.
 export async function applyHumanDrawbackExchange(state, letters, player = 1) {
-  const ready = ensureRolls(state);
-  if (ready.bag.length >= 7) {
-    const judged = await postGo('/drawback-moves', movesRequest(ready, player, { proposedExchange: letters.join('') }));
-    if (!judged.proposedAllowed) {
-      throw new MoveError('invalid_move', judged.proposedReason || "Your drawback doesn't allow that exchange");
-    }
-  }
-  return applyExchange(ready, player, letters);
+  return applyExchange(ensureRolls(state), player, letters);
 }
 
 // A score cut that would give the player's drawback away (HIDDEN_SCORE_CUTS)
