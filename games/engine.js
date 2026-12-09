@@ -15,6 +15,7 @@
 // play resets the scoreless run, a pass or 0-point exchange adds to it, six
 // in a row ends the game, and going out (rack + bag empty) ends it too.
 
+import { getMainWord } from '../rules/mainWord.js';
 import { validatePlacement } from '../rules/boardPlacement.js';
 import { calculateScore } from '../rules/scoreFunctions.js';
 import { origPool, PREMIUM_GRID, freshBoard } from '../rules/staticData.js';
@@ -101,6 +102,8 @@ function commitPlay(state, player, tiles, words, opts = {}) {
     type: 'play',
     placed: tiles.map(({ row, col, letter, isBlank }) => ({ row, col, letter, isBlank: !!isBlank })),
     words,
+    // The main word (rules/mainWord.js): words lists hooks too, in any order.
+    mainWord: getMainWord(tiles, afterBoard),
     score,
     total: next.scores[player],
     rack: rackBefore.join(''),

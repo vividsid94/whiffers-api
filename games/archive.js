@@ -20,6 +20,7 @@
 // Two implementations with the same interface: Postgres for the service,
 // memory for tests and local dev.
 
+import { getMainWord } from '../rules/mainWord.js';
 import { toClientSnapshot } from './view.js';
 import { featsForSeat } from '../auth/unlocks.js';
 
@@ -122,8 +123,9 @@ export function createPgArchive(pool) {
       );
       const lines = [];
       for (const row of rows) {
-        if (row.line?.feats) { lines.push(row.line); continue; }
-        // Saved before lines existed, or before lines carried unlock feats:
+        if (row.line?.feats && row.line.v >= 2) { lines.push(row.line); continue; }
+        // Saved before lines existed, before lines carried unlock feats, or
+        // before the best play's word was its main word (v 2):
         // work it out from the whole game once and store it.
         const record = await this.getForUser(userId, row.id);
         if (!record) continue;
@@ -208,16 +210,21 @@ export function lineForSeat(record, me) {
   let bestPlay = null;
   let worst = 0;
   const totals = { 1: 0, 2: 0 };
+  // The board as the game went: games saved before plays recorded their
+  // main word (history mainWord) work it out from this.
+  const board = Array.from({ length: 15 }, () => Array(15).fill(null));
   for (const h of record.state.history) {
+    for (const t of h.type === 'play' ? (h.placed ?? []) : []) if (board[t.row]) board[t.row][t.col] = t.letter;
     if (h.player === me && h.type === 'play' && !h.stepIn && (!bestPlay || h.score > bestPlay.score)) {
-      bestPlay = { score: h.score, word: h.words?.[0] ?? '', isBingo: !!h.isBingo };
+      bestPlay = { score: h.score, word: h.mainWord || getMainWord(h.placed, board) || (h.words?.[0] ?? ''), isBingo: !!h.isBingo };
     }
     if (typeof h.total === 'number') totals[h.player] = h.total;
     worst = Math.max(worst, totals[me === 1 ? 2 : 1] - totals[me]);
   }
   // feats/drawback: for unlocks (auth/unlocks.js), worked out once here.
   const drawback = record.state.drawbacks?.ids?.[me] ?? null;
-  return { ...summary, bestPlay, comeback: summary.result === 'win' ? worst : 0, drawback, feats: featsForSeat(record, me) };
+  // v 2: bestPlay.word is the main word (older lines are worked out again).
+  return { ...summary, bestPlay, comeback: summary.result === 'win' ? worst : 0, drawback, feats: featsForSeat(record, me), v: 2 };
 }
 
 // The whole game for replay, from your side (everything is revealed: the

@@ -202,7 +202,7 @@ test('public profile: stats and games for anyone, nothing private', async () => 
     // Signed out, with any capitalisation of the name.
     const res = await call(srv.base, 'GET', '/profiles/ALICE');
     assert.equal(res.status, 200);
-    assert.deepEqual(res.body.profile, { username: 'Alice', joinedAt: Date.parse('2026-11-01T00:00:00Z') });
+    assert.deepEqual(res.body.profile, { username: 'Alice', joinedAt: Date.parse('2026-11-01T00:00:00Z'), avatar: 'initial', title: null, frame: 'none', crown: false, shimmer: false, banner: 'none' });
     const st = res.body.stats;
     assert.equal(st.games, 2);
     assert.equal(st.wins, 1);

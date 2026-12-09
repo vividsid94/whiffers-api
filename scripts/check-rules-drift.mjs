@@ -23,6 +23,7 @@ const PAIRS = [
   ['opponents.js', 'functions/play/opponents.js', ['pickCandidateAtRank']],
   ['boardRequest.js', 'functions/play/botFunctions.js', ['buildBoardForRequest']],
   ['staticData.js', 'data/staticData.js', ['origPool', 'origBoard']],
+  ['mainWord.js', 'functions/play/moveHistoryFunctions.js', ['getWordSpan', 'getMainWordSpan']],
 ];
 
 // The text of a top-level declaration: from its `function NAME` / `const NAME`
