@@ -20,6 +20,11 @@ export function createFakePool() {
         });
         return { rows: [], rowCount: 1 };
       }
+      // getGameForReplay (games/repo.js).
+      if (s.startsWith('SELECT id, state, status, user_id, user_name FROM games WHERE id')) {
+        const row = rows.get(params[0]);
+        return { rows: row ? [{ id: row.id, state: jsonClone(row.state), status: row.status, user_id: row.user_id, user_name: row.user_name }] : [] };
+      }
       if (s.startsWith('SELECT id, token_hash, state, version')) {
         const row = rows.get(params[0]);
         return { rows: row ? [{ ...row, state: jsonClone(row.state), last_response: jsonClone(row.last_response) }] : [] };

@@ -55,6 +55,11 @@ export function createMemoryArchive() {
         .slice(0, limit)
         .map(r => lineFor(r, userId));
     },
+    // Any saved game by id (games/replays.js).
+    async getById(id) {
+      const r = records.get(id);
+      return r ? clone(r) : null;
+    },
     async getForUser(userId, id) {
       const r = records.get(id);
       return r && (r.seats[1]?.userId === userId || r.seats[2]?.userId === userId) ? clone(r) : null;
@@ -128,6 +133,11 @@ export function createPgArchive(pool) {
         await pool.query(`UPDATE finished_games SET ${col} = $1 WHERE id = $2`, [line, row.id]).catch(() => {});
       }
       return lines;
+    },
+    // Any saved game by id (games/replays.js).
+    async getById(id) {
+      const { rows } = await pool.query('SELECT id, data FROM finished_games WHERE id = $1', [id]);
+      return fromRow(rows[0]);
     },
     async getForUser(userId, id) {
       const { rows } = await pool.query(

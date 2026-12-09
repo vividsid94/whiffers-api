@@ -16,7 +16,8 @@ import { createEngineRouter } from './engine/routes.js';
 import { createMultiplayer } from './mp/routes.js';
 import { createPgStore, ensureMultiplayerSchema } from './mp/store.js';
 import { createPgArchive, ensureArchiveSchema } from './games/archive.js';
-import { ensureGamesSchema, cleanupGames } from './games/repo.js';
+import { ensureGamesSchema, cleanupGames, getGameForReplay } from './games/repo.js';
+import { replayRoute } from './games/replays.js';
 import { finishTimedOutGames, playOverdueBotTurns } from './games/abandoned.js';
 import { preloadDictionaries } from './games/dictionary.js';
 import { createAuth } from './auth/auth.js';
@@ -180,6 +181,12 @@ app.use('/engine', createEngineRouter({ auth }));
 // Multiplayer (mp/, MULTIPLAYER_PLAN.md): its own CORS and body parsing.
 const multiplayer = createMultiplayer({ store: mpStore, auth, isAllowedOrigin, archive, slots });
 app.use('/mp', multiplayer.router);
+// Any finished game by id, for the Viewer (games/replays.js).
+app.get('/replays/:id', replayRoute({
+  getArchived: (id) => archive.getById(id),
+  getBotGame: (id) => getGameForReplay(pool, id),
+  getMpGame: (id) => mpStore.get(id),
+}));
 
 async function fetchJson(url) {
   const res = await fetch(url);

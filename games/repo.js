@@ -135,6 +135,13 @@ export async function findActiveGamesForUser(pool, userId) {
   return rows;
 }
 
+// One game by id, for a replay (games/replays.js) - no token needed, so
+// only an ended game is ever used from it.
+export async function getGameForReplay(pool, id) {
+  const { rows } = await pool.query('SELECT id, state, status, user_id, user_name FROM games WHERE id = $1', [id]);
+  return rows[0] ?? null;
+}
+
 // Finished games are kept a month, abandoned ones two weeks.
 export async function cleanupGames(pool) {
   const { rowCount } = await pool.query(`
