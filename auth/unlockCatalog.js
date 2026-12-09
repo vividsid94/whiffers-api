@@ -9,7 +9,7 @@ export const UNLOCK_CATEGORY_IDS = {
   modes: ['twisted-rules', 'drawback-collector', 'hippo', 'inchworm', 'masochist', 'clowned', 'soft-landing', 'glutton', 'say-cheese'],
   arcade: ['heads-still-attached', 'museum-curator', 'off-with-his-head', 'phony-hunter', 'escape-artist'],
   study: ['clean-sweep', 'endgame-grinder', 'hard-mode', 'phone-a-friend', 'mad-scientist', 'bring-it', 'mirror-match', 'story-time'],
-  hidden: ['disco', 'rack-juggler', 'self-reference', 'ego-check', 'not-a-word', 'dictionary-diver', 'night-shift', 'white-flag', 'stalemate', 'shh', 'time-traveller', 'telestrator', 'whiffulized', 'lost'],
+  hidden: ['disco', 'rack-juggler', 'self-reference', 'ego-check', 'not-a-word', 'dictionary-diver', 'night-shift', 'white-flag', 'stalemate', 'shh', 'time-traveller', 'telestrator', 'whiffulized', 'lost', 'old-habits', 'finger-food', 'issuing', 'command-not-found'],
   friends: ['daily-regular', 'ten-games', 'fifty-games', 'two-hundred-games', 'snow-day', 'human-contact', 'friendly-fire', 'best-buds'],
 };
 
