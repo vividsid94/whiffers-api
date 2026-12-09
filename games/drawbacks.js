@@ -502,6 +502,9 @@ export async function prepareHumanTurn(state, player = 1) {
           turnIndex: next.history.length,
           playableCount: info.playableCount,
           canExchange: info.canExchange,
+          // Climbing the Ranks: tiles this turn really calls for (the rank,
+          // or fewer when no play that size fits) - the panel shows the drop.
+          ...(info.climbTiles ? { climbTiles: info.climbTiles } : {}),
           forced: info.forced ?? null,
           opened: info.opened ?? [],
           ...(next.drawbacks.ids[player] === RESTLESSNESS && info.timers ? { timers: info.timers } : {}),
