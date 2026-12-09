@@ -43,7 +43,7 @@ test('across games: ladder, Dear Diana, comebacks, losses', () => {
   const lines = [];
   let t = 1;
   const add = (opts) => lines.push(lineForSeat(record({ ...opts, endedAt: t++ }), 1));
-  for (const bot of ['novice', 'beginner', 'intermediate', 'diana', 'wally']) {
+  for (const bot of ['beginner', 'intermediate', 'allstar', 'diana', 'wally']) {
     add({ botId: bot, history: [play(1, ['CAT'], 10, 10)], p1: 400, p2: 395, winner: 'player' });
   }
   for (let i = 0; i < 4; i++) add({ botId: 'diana', history: [], p1: 300, p2: 200, winner: 'player' });

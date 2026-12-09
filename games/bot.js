@@ -4,7 +4,7 @@
 // throws BotUnavailableError and the turn stays the bot's - it never turns
 // a network problem into a pass (the original airplane-mode bug).
 
-import { getOpponent, pickCandidateAtRank } from '../rules/opponents.js';
+import { getOpponent, pickBotMove, candidatesNeeded } from '../rules/opponents.js';
 import { applyBotMove, applyExchange, applyPass, MoveError } from './engine.js';
 import { runDrawbackBotTurn, DrawbacksUnavailableError } from './drawbacks.js';
 import { postGo, goRequest, BotUnavailableError } from './go.js';
@@ -68,12 +68,11 @@ export async function runBotTurn(state) {
       next = applyFirstLegal(state, turn.move, []).state;
     }
   } else {
-    const rank = opponent?.rank ?? 1;
-    const data = await postGo('/generate-moves', { ...goRequest(state), topN: Math.max(5, rank) });
+    const data = await postGo('/generate-moves', { ...goRequest(state), topN: candidatesNeeded(opponent) });
     const candidates = (data.moves || []).filter(m => m.isExchange || m.tiles?.length > 0);
     next = candidates.length === 0
       ? applyPass(state, 2)
-      : applyFirstLegal(state, pickCandidateAtRank(candidates, rank), candidates).state;
+      : applyFirstLegal(state, pickBotMove(opponent, candidates), candidates).state;
   }
 
   next.opponentMood = mood;

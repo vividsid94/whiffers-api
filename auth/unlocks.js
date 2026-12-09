@@ -13,7 +13,10 @@ import { PREMIUM_GRID } from '../rules/staticData.js';
 
 const TWS = 4;
 const HIPPO_DRAWBACK = 3; // Hippopotomonstrosesquipedaliophobia (whiffers src/data/drawbacks.js)
-const LADDER = ['novice', 'beginner', 'intermediate', 'diana', 'wally'];
+// Rookie, Pro, All-Star, Diana, Wally (bot ids kept from the old names).
+const LADDER = ['beginner', 'intermediate', 'allstar', 'diana', 'wally'];
+// Rookie, or Novice from before it was retired.
+const ROOKIE = new Set(['beginner', 'novice']);
 const FINISHED = new Set(['wentOut', 'sixScoreless']);
 
 // The one-game feats for `me` in a saved game record.
@@ -82,8 +85,8 @@ export function unlocksFromLines(lines, { hwr = null, puzzles = null, friendsSin
     if (win && margin > 0 && margin <= 5) earn('photo-finish', at);
     if (l.result === 'draw' && l.endReason !== 'abandoned') earn('dead-heat', at);
     if (bot === 'wally' && FINISHED.has(l.endReason) && (l.them?.score ?? 999) < 300) earn('lockdown', at);
-    if (bot === 'novice' && l.result === 'loss') earn('novice-mistake', at);
-    if (bot === 'novice' && cheese) earn('training-wheels', at);
+    if (ROOKIE.has(bot) && l.result === 'loss') earn('novice-mistake', at);
+    if (ROOKIE.has(bot) && cheese) earn('training-wheels', at);
     if (bot === 'wally' && cheese && l.result === 'loss') earn('cheese-board', at);
     if (win && bot === 'wally' && l.bingos === 0) earn('minimalist', at);
     if (win && l.mode === 'drawbacks') {
