@@ -64,3 +64,13 @@ test('saved progress keeps every unlock and the earliest time', () => {
   assert.equal(m.unlocks.disco.seen, true);
   assert.ok(m.unlocks.lost);
 });
+
+test('games-played milestones count every ended game except abandoned ones', () => {
+  const lines = [];
+  for (let i = 1; i <= 12; i++) {
+    lines.push(lineForSeat(record({ history: [], p1: 100, p2: 200, winner: 'bot', endReason: i === 1 ? 'abandoned' : 'resigned', endedAt: i }), 1));
+  }
+  const u = unlocksFromLines(lines);
+  assert.equal(u['ten-games'], new Date(11).toISOString(), 'the tenth that counts');
+  assert.equal(u['fifty-games'], undefined);
+});

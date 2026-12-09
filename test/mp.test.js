@@ -83,7 +83,7 @@ test('invite page, joining, and each seat seeing its own side', async () => {
 
     const invite = await call(srv.base, 'GET', `/invites/${created.body.code.toLowerCase()}`);
     assert.equal(invite.status, 200);
-    assert.deepEqual(invite.body.invite.creator, { name: 'Alice', guest: true });
+    assert.deepEqual(invite.body.invite.creator, { name: 'Alice', guest: true, avatar: null, title: null, frame: null, crown: false, shimmer: false });
     assert.equal(invite.body.invite.settings.minutes, 15);
     assert.equal(JSON.stringify(invite.body).includes('tokenHash'), false);
 
@@ -94,8 +94,8 @@ test('invite page, joining, and each seat seeing its own side', async () => {
     const joined = await call(srv.base, 'POST', `/invites/${created.body.code}/join`, { body: { guestName: 'Bob' } });
     assert.equal(joined.status, 200);
     assert.equal(joined.body.game.status, 'active');
-    assert.deepEqual(joined.body.game.you, { name: 'Bob', guest: true });
-    assert.deepEqual(joined.body.game.opponent, { name: 'Alice', guest: true });
+    assert.deepEqual(joined.body.game.you, { name: 'Bob', guest: true, avatar: null, title: null, frame: null, crown: false, shimmer: false });
+    assert.deepEqual(joined.body.game.opponent, { name: 'Alice', guest: true, avatar: null, title: null, frame: null, crown: false, shimmer: false });
     assert.equal(joined.body.game.seat, 2);
     assert.equal(joined.body.game.state.multiplayer, true);
     assert.equal(joined.body.game.clock.player1Ms, 15 * MINUTE);

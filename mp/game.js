@@ -4,6 +4,7 @@
 // are people (state.multiplayer), each seen from its own side (view.js).
 
 import crypto from 'crypto';
+import { publicIdentity } from '../auth/looks.js';
 import {
   createState, applyHumanPlay, applyExchange, applyPass, applyResign, assertTileConservation, MoveError,
 } from '../games/engine.js';
@@ -253,7 +254,8 @@ export async function requestRematch(game, seat, now) {
 
 // --- What the browser sees -------------------------------------------------
 
-const publicSeat = (s) => (s ? { name: s.name, guest: !!s.guest } : null);
+// avatar/title: copied in when a signed-in player takes the seat (routes.js).
+const publicSeat = (s) => (s ? { name: s.name, guest: !!s.guest, ...publicIdentity(s.identity) } : null);
 
 // The join page: who invited you and the settings. No secrets.
 export function inviteView(game, now) {

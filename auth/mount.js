@@ -9,6 +9,7 @@ import { toNodeHandler, fromNodeHeaders } from 'better-auth/node';
 import { getMigrations } from 'better-auth/db/migration';
 import { isAuthOrigin, CLIENT_IP_HEADER, USERNAME_PATTERN } from './auth.js';
 import { readUserData, writeUserData, MAX_DATA_BYTES } from './userData.js';
+import { identityFrom } from './looks.js';
 import { cleanResult, recordPuzzleResult, readPuzzleStats, createPuzzleLimiter } from './puzzles.js';
 import { summaryFor, detailFor } from '../games/archive.js';
 import { profileStats } from '../games/profile.js';
@@ -235,7 +236,7 @@ export function mountAuth(app, auth, env = process.env, { archive = null } = {})
         exhibits: Object.entries(hwr?.exhibits ?? {}).map(([id, e]) => ({ id, at: e.at })).sort((a, b) => b.at.localeCompare(a.at)),
       };
       const puzzles = await readPuzzleStats(auth, user.id);
-      res.json({ profile: { username: publicUser(user).username, joinedAt: joined }, stats: await withCurrentNames(auth, profileStats(lines)), museum, puzzles, unlocks });
+      res.json({ profile: { username: publicUser(user).username, joinedAt: joined, ...identityFrom(saved) }, stats: await withCurrentNames(auth, profileStats(lines)), museum, puzzles, unlocks });
     } catch (err) {
       console.error('GET /profiles/:username failed:', err.message);
       res.status(500).json({ error: 'Could not load that profile' });

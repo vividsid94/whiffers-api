@@ -10,6 +10,7 @@
 // memory - there's one API instance, and a challenge only lives a minute.
 
 import crypto from 'crypto';
+import { publicIdentity } from '../auth/looks.js';
 import { readSocial } from '../auth/userData.js';
 import { friendshipsFor } from '../auth/friends.js';
 import { publicUser } from '../auth/mount.js';
@@ -106,8 +107,8 @@ export function createChallengeBook({ now = Date.now, onExpire = () => {} } = {}
     // rematchOf / rematchSeat: a rematch request sent as a challenge (routes.js
     // POST /games/:id/rematch) - the finished game, and the seat the
     // challenged player had in it.
-    add({ fromId, fromName, toId, toName, settings, rematchOf = null, rematchSeat = null }) {
-      const c = { id: crypto.randomUUID(), fromId, fromName, toId, toName, settings, rematchOf, rematchSeat, createdAt: now(), expiresAt: now() + CHALLENGE_TTL_MS };
+    add({ fromId, fromName, fromIdentity = null, toId, toName, settings, rematchOf = null, rematchSeat = null }) {
+      const c = { id: crypto.randomUUID(), fromId, fromName, fromIdentity, toId, toName, settings, rematchOf, rematchSeat, createdAt: now(), expiresAt: now() + CHALLENGE_TTL_MS };
       pending.set(c.id, c);
       const t = setTimeout(() => {
         if (!pending.has(c.id)) return;
@@ -136,7 +137,7 @@ export function createChallengeBook({ now = Date.now, onExpire = () => {} } = {}
 // What each side is told about a challenge.
 export const challengeView = (c) => ({
   id: c.id,
-  from: { username: c.fromName.toLowerCase(), name: c.fromName },
+  from: { username: c.fromName.toLowerCase(), name: c.fromName, ...publicIdentity(c.fromIdentity) },
   to: { username: c.toName.toLowerCase(), name: c.toName },
   settings: { mode: c.settings.mode, minutes: c.settings.minutes, overtimeMinutes: c.settings.overtimeMinutes, lexicon: c.settings.lexicon },
   expiresAt: c.expiresAt,

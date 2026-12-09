@@ -53,7 +53,7 @@ import { flagTime } from './clock.js';
 import { createHub } from './hub.js';
 import { saveFinished, GUEST_NAME } from '../games/archive.js';
 import { markCheese } from '../games/cheese.js';
-import { readSocial, writeSocial, CHALLENGES_FROM, REQUESTS_FROM } from '../auth/userData.js';
+import { readSocial, writeSocial, readIdentity, CHALLENGES_FROM, REQUESTS_FROM } from '../auth/userData.js';
 import { friendshipOf, friendshipsFor, relation, requestFriend, acceptFriend, declineFriend, removeFriendship } from '../auth/friends.js';
 import { TOO_MANY_GAMES } from '../games/slots.js';
 import { createChallengeBook, challengeView, opponentsOf, peopleFor, visibleStatus, mayChallenge } from './challenges.js';
@@ -208,7 +208,7 @@ export function createMultiplayer({ store, auth, isAllowedOrigin, archive = null
     if (user) {
       const pub = publicUser(user);
       if (!pub.username) throw new HttpError(409, { error: 'pick_username', reason: 'Pick a username first' });
-      return { userId: user.id, name: pub.username, guest: false };
+      return { userId: user.id, name: pub.username, guest: false, identity: await readIdentity(auth, user.id) };
     }
     const name = typeof req.body?.guestName === 'string' ? req.body.guestName.trim().replace(/\s+/g, ' ') : '';
     if (!GUEST_NAME_PATTERN.test(name)) throw bad('Guest names are 1-20 letters, numbers, spaces, - or _');
@@ -456,6 +456,7 @@ export function createMultiplayer({ store, auth, isAllowedOrigin, archive = null
           const c = book.add({
             fromId: result.saved.seats[seat]?.userId ?? null,
             fromName: result.saved.seats[seat]?.guest ? 'Guest' : result.saved.seats[seat]?.name ?? 'Guest',
+            fromIdentity: result.saved.seats[seat]?.identity ?? null,
             toId: otherUserId,
             toName: result.saved.seats[other]?.name ?? '',
             settings: result.saved.settings,
@@ -570,7 +571,7 @@ export function createMultiplayer({ store, auth, isAllowedOrigin, archive = null
       if (!played && !friend) throw new HttpError(403, { error: 'not_played', reason: 'You can challenge friends and people you have played' });
       const theirs = await readSocial(auth, target.id);
       if (!mayChallenge(theirs, { friend, played }) || theirs.blocked.includes(self.id) || (await visibleStatus(auth, hub, target.id)) !== 'online' || await isFull(target.id)) throw unavailable();
-      const c = book.add({ fromId: self.id, fromName: self.name, toId: target.id, toName: publicUser(target).username, settings });
+      const c = book.add({ fromId: self.id, fromName: self.name, fromIdentity: await readIdentity(auth, self.id), toId: target.id, toName: publicUser(target).username, settings });
       hub.sendToUser(target.id, { type: 'challenge', challenge: challengeView(c) });
       res.status(201).json({ challenge: challengeView(c) });
     } catch (err) { next(err); }
@@ -602,11 +603,11 @@ export function createMultiplayer({ store, auth, isAllowedOrigin, archive = null
         throw theyAreFull();
       }
       book.remove(c.id);
-      const created = createInvite({ settings: c.settings, creator: { userId: c.fromId, name: c.fromName, guest: false }, now: now() });
+      const created = createInvite({ settings: c.settings, creator: { userId: c.fromId, name: c.fromName, guest: false, identity: await readIdentity(auth, c.fromId) }, now: now() });
       await store.insert(created.game);
       const saved = await locked(created.game.id, async () => {
         const game = await store.get(created.game.id);
-        const joined = await joinInvite(game, { userId: self.id, name: self.name, guest: false }, now());
+        const joined = await joinInvite(game, { userId: self.id, name: self.name, guest: false, identity: await readIdentity(auth, self.id) }, now());
         return saveAndPush(joined.game, game.version);
       });
       hub.sendToUser(c.fromId, { type: 'challenge-accepted', id: c.id, gameId: saved.id });

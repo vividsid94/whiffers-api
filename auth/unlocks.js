@@ -62,6 +62,7 @@ export function unlocksFromLines(lines, { hwr = null, puzzles = null, friendsSin
   const drawbackWins = new Set();
   const dailies = new Set();
   let dianaWins = 0;
+  let played = 0;
 
   for (const l of [...lines].sort((a, b) => a.endedAt - b.endedAt)) {
     const at = l.endedAt;
@@ -78,6 +79,10 @@ export function unlocksFromLines(lines, { hwr = null, puzzles = null, friendsSin
       if (LADDER.every((b) => beaten.has(b))) earn('climbing-the-ladder', at);
     }
     if (win && bot === 'wally' && !cheese) earn('wally-slayer', at);
+    // Beat a bot once: its portrait as an avatar (auth/looks.js).
+    if (win && bot === 'beginner') earn('beat-rookie', at);
+    if (win && bot === 'intermediate') earn('beat-pro', at);
+    if (win && bot === 'allstar') earn('beat-allstar', at);
     if (win && bot === 'wally' && margin >= 150) earn('wallys-nightmare', at);
     if (win && bot === 'diana' && ++dianaWins >= 5) earn('dear-diana', at);
     if (win && (l.comeback ?? 0) >= 100) earn('comeback-kid', at);
@@ -100,6 +105,15 @@ export function unlocksFromLines(lines, { hwr = null, puzzles = null, friendsSin
     if (l.dailyDate) {
       dailies.add(l.dailyDate);
       if (dailies.size >= 7) earn('daily-regular', at);
+    }
+    // Games-played milestones: any game that ended, except one abandoned.
+    if (l.endReason !== 'abandoned') {
+      played += 1;
+      if (played >= 10) earn('ten-games', at);
+      if (played >= 50) earn('fifty-games', at);
+      if (played >= 200) earn('two-hundred-games', at);
+      // Seasonal: the Snow board ambience (auth/looks.js).
+      if (new Date(at).getUTCMonth() === 11) earn('snow-day', at);
     }
     if (human) earn('human-contact', at);
     if (human && win) earn('friendly-fire', at);

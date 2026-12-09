@@ -7,7 +7,7 @@
 // same adapter reads and writes it in both.
 //
 // Shape (version 1):
-//   settings: { theme: 'light'|'dark', soundMuted: boolean }
+//   settings: { theme: 'light'|'dark', soundMuted: boolean, look }   look: auth/looks.js
 //   streak:   { win: number }
 //   hwr:      { best: number, exhibits: { [id]: { at: ISO, seen: boolean } } }
 //   unlocks:  { [id]: { at: ISO, seen: boolean } }   (auth/unlocks.js)
@@ -15,6 +15,8 @@
 //   social:   { showOnline, allowChallenges, challengesFrom, requestsFrom, blocked: [userId] }
 //             (direct challenges, mp/challenges.js) - changed only through
 //             its own routes, never by a device's saved-progress sync
+
+import { cleanLook, identityFrom } from './looks.js';
 
 export const userDataPlugin = () => ({
   id: 'whiffers-user-data',
@@ -43,6 +45,8 @@ export function cleanData(input) {
     const s = {};
     if (input.settings.theme === 'light' || input.settings.theme === 'dark') s.theme = input.settings.theme;
     if (typeof input.settings.soundMuted === 'boolean') s.soundMuted = input.settings.soundMuted;
+    // Shape only here; mergeData checks it against the account's unlocks.
+    if (isObj(input.settings.look)) s.look = cleanLook(input.settings.look, null);
     out.settings = s;
   }
   if (isObj(input.streak)) out.streak = { win: num(input.streak.win) };
@@ -136,6 +140,8 @@ export function mergeData(stored, incoming) {
     out.hwr = { best: Math.max(a.hwr?.best ?? 0, b.hwr?.best ?? 0), exhibits };
   }
   if (a.unlocks || b.unlocks) out.unlocks = mergeStamps(a.unlocks, b.unlocks);
+  // Checked again against the merged unlocks.
+  if (out.settings?.look) out.settings.look = cleanLook(out.settings.look, out.unlocks);
   // Counters only go up: the higher of the two (two devices can't add up).
   if (a.unlockCounts || b.unlockCounts) {
     out.unlockCounts = { ...a.unlockCounts };
@@ -150,6 +156,12 @@ export async function readUserData(auth, userId) {
   if (!row) return { data: { v: 1 }, updatedAt: null };
   const data = typeof row.data === 'string' ? JSON.parse(row.data) : row.data;
   return { data: cleanData(data), updatedAt: row.updatedAt };
+}
+
+// Someone's avatar and title (auth/looks.js), for what others see.
+export async function readIdentity(auth, userId) {
+  if (!auth || !userId) return null;
+  return identityFrom((await readUserData(auth, userId)).data);
 }
 
 // Direct-challenge settings (mp/challenges.js).
