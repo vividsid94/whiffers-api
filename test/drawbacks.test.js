@@ -58,7 +58,7 @@ async function humanFirstGame(base, drawbackIds) {
 
 const placedOf = (m) => m.tiles.filter(t => t.isNew).map(t => ({ row: t.row, col: t.col, letter: t.letter.toUpperCase(), isBlank: !!t.isBlank }));
 
-test('drawbacks: you see your own drawback, not Wally\'s (until peek)', { skip: skipGo }, async () => {
+test('drawbacks: you see your own drawback, not Wally\'s even with ?peek=1', { skip: skipGo }, async () => {
   const { base, server } = await startServer();
   try {
     const game = await humanFirstGame(base, { player: 1, wally: 31 });
@@ -66,7 +66,7 @@ test('drawbacks: you see your own drawback, not Wally\'s (until peek)', { skip: 
     assert.equal(game.state.drawbacks.wally, null);
     assert.ok(game.state.drawbacks.turnInfo, 'turn info for the human\'s first turn');
     const peeked = await call(base, 'GET', `/${game.gameId}?peek=1`, { token: game.token });
-    assert.equal(peeked.body.state.drawbacks.wally, 31);
+    assert.equal(peeked.body.state.drawbacks.wally, null);
   } finally {
     server.close();
   }

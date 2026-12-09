@@ -393,12 +393,11 @@ export function createGamesRouter(pool, { auth = null, archive = null, slots = n
 
   // The game as it is now. GET with the X-Game-Token header, or POST
   // /:id/load with the token in the body (a "simple" request).
-  // ?peek=1: reveal Wally's drawback mid-game (the panel's "Peek (test)").
   const loadRoute = async (req, res, next) => {
     try {
       let row = await loadOwnedGame(pool, req, () => signedInPlayer(req));
       if (isOutOfTime(row.state, Date.now())) row = { ...row, ...(await endOnTimeAndSave(row)) };
-      res.json({ state: toClientSnapshot(row.id, row.version, row.state, { peek: req.query.peek === '1' }) });
+      res.json({ state: toClientSnapshot(row.id, row.version, row.state) });
     } catch (err) {
       next(err);
     }

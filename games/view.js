@@ -14,9 +14,8 @@
 import { alphabetizeRack } from '../rules/rack.js';
 import { botClockView } from './botClock.js';
 
-// opts.seat: whose side to show (1 or 2). opts.peek (Drawbacks): reveal the
-// opponent's drawback mid-game (bot games' Testing peek). opts.now: when,
-// for a bot game's clock (default: now).
+// opts.seat: whose side to show (1 or 2). opts.now: when, for a bot game's
+// clock (default: now).
 export function toClientSnapshot(gameId, version, state, opts = {}) {
   const me = opts.seat === 2 ? 2 : 1;
   const opp = me === 1 ? 2 : 1;
@@ -46,7 +45,7 @@ export function toClientSnapshot(gameId, version, state, opts = {}) {
     opponentRackCount: state.racks[opp].length,
     unseen: alphabetizeRack([...state.bag, ...state.racks[opp]]),
     history: toClientHistory(state, me, reveal),
-    drawbacks: state.drawbacks ? toClientDrawbacks(state, me, reveal || !!opts.peek) : undefined,
+    drawbacks: state.drawbacks ? toClientDrawbacks(state, me, reveal) : undefined,
     ended: state.ended,
     endReason: state.endReason,
     final: state.ended ? viewFinal(state.final, me, state.racks[opp]) : null,
