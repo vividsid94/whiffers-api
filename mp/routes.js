@@ -417,9 +417,9 @@ export function createMultiplayer({ store, auth, isAllowedOrigin, archive = null
     } catch (err) { next(err); }
   });
 
-  router.post('/games/:id/rematch', moveLimiter, async (req, res, next) => {
-    try {
-      const { game: found, seat } = await loadSeat(req);
+  // Asks for a rematch for `seat`; both asking starts it. Shared by the
+  // ticket's Rematch button and accepting a rematch popup.
+  async function askRematch(found, seat) {
       if (!found.rematch?.gameId) {
         await assertRoom(found.seats[seat]?.userId);
         // They asked first, but may have started other games since.
@@ -436,6 +436,42 @@ export function createMultiplayer({ store, auth, isAllowedOrigin, archive = null
         const saved = await saveAndPush(updated, game.version);
         return { saved, rematchId: rematch?.id ?? null };
       });
+      const other = 3 - seat;
+      const otherUserId = result.saved.seats[other]?.userId ?? null;
+      const pending = book.forRematch(found.id);
+      if (result.rematchId) {
+        // Started. Whoever asked first may have left the game screen (it
+        // sends you to the Viewer once you close the game-over card), so
+        // their game socket won't hear it: tell them on the lobby instead.
+        if (pending) {
+          book.remove(pending.id);
+          hub.sendToUser(pending.toId, { type: 'challenge-cancelled', id: pending.id });
+        }
+        if (otherUserId && !hub.isOnline(found.id, other)) hub.sendToUser(otherUserId, { type: 'rematch-started', gameId: result.rematchId });
+      } else if (otherUserId && !pending && !hub.isOnline(found.id, other)) {
+        // Only you have asked, and they're no longer on the game screen:
+        // they get the challenge popup (unless they turned challenges off).
+        const theirs = await readSocial(auth, otherUserId);
+        if (theirs.challengesFrom !== 'nobody' && !theirs.blocked?.includes(result.saved.seats[seat]?.userId)) {
+          const c = book.add({
+            fromId: result.saved.seats[seat]?.userId ?? null,
+            fromName: result.saved.seats[seat]?.guest ? 'Guest' : result.saved.seats[seat]?.name ?? 'Guest',
+            toId: otherUserId,
+            toName: result.saved.seats[other]?.name ?? '',
+            settings: result.saved.settings,
+            rematchOf: found.id,
+            rematchSeat: other,
+          });
+          hub.sendToUser(otherUserId, { type: 'challenge', challenge: challengeView(c) });
+        }
+      }
+      return result;
+  }
+
+  router.post('/games/:id/rematch', moveLimiter, async (req, res, next) => {
+    try {
+      const { game: found, seat } = await loadSeat(req);
+      const result = await askRematch(found, seat);
       res.json({ game: view(result.saved, seat), rematchGameId: result.rematchId });
     } catch (err) { next(err); }
   });
@@ -547,6 +583,17 @@ export function createMultiplayer({ store, auth, isAllowedOrigin, archive = null
       const self = await me(req);
       const c = book.get(String(req.params.id));
       if (!c || c.toId !== self.id) throw new HttpError(404, { error: 'challenge_not_found' });
+      if (c.rematchOf) {
+        const found = await store.get(c.rematchOf);
+        if (!found || found.seats[c.rematchSeat]?.userId !== self.id) {
+          book.remove(c.id);
+          throw new HttpError(404, { error: 'challenge_not_found' });
+        }
+        const result = await askRematch(found, c.rematchSeat);
+        book.remove(c.id);
+        res.json({ gameId: result.rematchId });
+        return;
+      }
       await assertRoom(self.id); // the challenge stays, to accept after finishing one
       if (await isFull(c.fromId)) {
         book.remove(c.id);

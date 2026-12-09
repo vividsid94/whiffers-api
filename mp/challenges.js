@@ -98,11 +98,16 @@ export function createChallengeBook({ now = Date.now, onExpire = () => {} } = {}
 
   return {
     get: (id) => pending.get(id) ?? null,
-    outgoing: (fromId) => [...pending.values()].find((c) => c.fromId === fromId) ?? null,
+    // Rematch requests don't count: they don't block challenging someone else.
+    outgoing: (fromId) => [...pending.values()].find((c) => c.fromId === fromId && !c.rematchOf) ?? null,
+    forRematch: (gameId) => [...pending.values()].find((c) => c.rematchOf === gameId) ?? null,
     incoming: (toId) => [...pending.values()].filter((c) => c.toId === toId),
     cooling: (fromId, toId) => (cooldowns.get(key(fromId, toId)) ?? 0) > now(),
-    add({ fromId, fromName, toId, toName, settings }) {
-      const c = { id: crypto.randomUUID(), fromId, fromName, toId, toName, settings, createdAt: now(), expiresAt: now() + CHALLENGE_TTL_MS };
+    // rematchOf / rematchSeat: a rematch request sent as a challenge (routes.js
+    // POST /games/:id/rematch) - the finished game, and the seat the
+    // challenged player had in it.
+    add({ fromId, fromName, toId, toName, settings, rematchOf = null, rematchSeat = null }) {
+      const c = { id: crypto.randomUUID(), fromId, fromName, toId, toName, settings, rematchOf, rematchSeat, createdAt: now(), expiresAt: now() + CHALLENGE_TTL_MS };
       pending.set(c.id, c);
       const t = setTimeout(() => {
         if (!pending.has(c.id)) return;
@@ -135,4 +140,5 @@ export const challengeView = (c) => ({
   to: { username: c.toName.toLowerCase(), name: c.toName },
   settings: { mode: c.settings.mode, minutes: c.settings.minutes, overtimeMinutes: c.settings.overtimeMinutes, lexicon: c.settings.lexicon },
   expiresAt: c.expiresAt,
+  rematch: !!c.rematchOf,
 });

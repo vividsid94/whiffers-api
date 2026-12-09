@@ -424,3 +424,47 @@ test('a rematch needs a free slot on both sides', async () => {
     assert.equal((await call(srv.base, 'POST', `/mp/games/${inv.body.gameId}/rematch`, { seatToken: join.body.token })).body.error, 'opponent_full');
   } finally { srv.close(); }
 });
+
+test('a rematch asked for after the other player left the game arrives as a popup', async () => {
+  const srv = await startServer();
+  try {
+    const inv = await call(srv.base, 'POST', '/mp/invites', { user: 'u-alice', body: { settings: SETTINGS } });
+    const join = await call(srv.base, 'POST', `/mp/invites/${inv.body.code}/join`, { user: 'u-bob', body: {} });
+    await call(srv.base, 'POST', `/mp/games/${inv.body.gameId}/resign`, { seatToken: join.body.token });
+    // Bob closed the game-over card (he's in the Viewer): on the lobby, not
+    // watching the game.
+    const alice = await srv.lobby('u-alice');
+    const bob = await srv.lobby('u-bob');
+    assert.equal((await call(srv.base, 'POST', `/mp/games/${inv.body.gameId}/rematch`, { user: 'u-alice' })).status, 200);
+    await until(() => bob.messages.some((m) => m.type === 'challenge'));
+    const popup = bob.messages.find((m) => m.type === 'challenge').challenge;
+    assert.equal(popup.rematch, true);
+    assert.equal(popup.from.name, 'Alice');
+    // It doesn't stop Alice challenging someone else.
+    assert.equal((await call(srv.base, 'GET', '/mp/challenges', { user: 'u-alice' })).body.outgoing, null);
+
+    // Bob says yes: the rematch starts, and Alice (also off the game screen)
+    // is sent into it.
+    const accepted = await call(srv.base, 'POST', `/mp/challenges/${popup.id}/accept`, { user: 'u-bob' });
+    assert.equal(accepted.status, 200);
+    assert.ok(accepted.body.gameId);
+    await until(() => alice.messages.some((m) => m.type === 'rematch-started'));
+    assert.equal(alice.messages.find((m) => m.type === 'rematch-started').gameId, accepted.body.gameId);
+    const game = await call(srv.base, 'GET', `/mp/games/${accepted.body.gameId}`, { user: 'u-bob' });
+    assert.equal(game.body.game.status, 'active');
+  } finally { srv.close(); }
+});
+
+test('no rematch popup for someone who turned challenges off', async () => {
+  const srv = await startServer();
+  try {
+    const inv = await call(srv.base, 'POST', '/mp/invites', { user: 'u-alice', body: { settings: SETTINGS } });
+    const join = await call(srv.base, 'POST', `/mp/invites/${inv.body.code}/join`, { user: 'u-bob', body: {} });
+    await call(srv.base, 'POST', `/mp/games/${inv.body.gameId}/resign`, { seatToken: join.body.token });
+    await call(srv.base, 'POST', '/mp/social', { user: 'u-bob', body: { allowChallenges: false } });
+    const bob = await srv.lobby('u-bob');
+    await call(srv.base, 'POST', `/mp/games/${inv.body.gameId}/rematch`, { user: 'u-alice' });
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal(bob.messages.some((m) => m.type === 'challenge'), false);
+  } finally { srv.close(); }
+});
