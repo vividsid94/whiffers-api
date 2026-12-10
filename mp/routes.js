@@ -665,7 +665,7 @@ export function createMultiplayer({ store, auth, isAllowedOrigin, archive = null
       for (const f of await friendshipsFor(auth, self.id)) {
         const name = await nameOf(f.otherId);
         if (!name) continue;
-        const entry = { username: name.toLowerCase(), name, at: f.at, played: played.has(f.otherId) };
+        const entry = { username: name.toLowerCase(), name, at: f.at, played: played.has(f.otherId), avatar: (await readIdentity(auth, f.otherId))?.avatar ?? null };
         if (f.relation === 'friends') out.friends.push(entry);
         else if (f.relation === 'sent') out.outgoing.push(entry);
         else if (f.relation === 'received' && await requestReaches(f.otherId, self.id)) out.incoming.push(entry);

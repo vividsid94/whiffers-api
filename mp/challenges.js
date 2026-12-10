@@ -10,8 +10,8 @@
 // memory - there's one API instance, and a challenge only lives a minute.
 
 import crypto from 'crypto';
-import { publicIdentity } from '../auth/looks.js';
-import { readSocial } from '../auth/userData.js';
+import { identityFrom, publicIdentity } from '../auth/looks.js';
+import { DEFAULT_SOCIAL, readSocial, readUserData } from '../auth/userData.js';
 import { friendshipsFor } from '../auth/friends.js';
 import { publicUser } from '../auth/mount.js';
 
@@ -54,7 +54,9 @@ export function mayChallenge(theirs, { friend, played }) {
 
 // The list on the setup screen, homepage and avatar menu: your friends and
 // everyone you've played, their current username, whether they're online,
-// and whether you could challenge them right now. Friends come first.
+// and whether you could challenge them right now, plus the avatar they
+// picked (auth/looks.js) so the list shows the face they chose. Friends
+// come first.
 // isFull(userId): whether they already have 3 games going (games/slots.js).
 export async function peopleFor({ auth, archive, hub, book, userId, isFull = async () => false }) {
   const ctx = await auth.$context;
@@ -69,13 +71,17 @@ export async function peopleFor({ auth, archive, hub, book, userId, isFull = asy
     const user = await ctx.adapter.findOne({ model: 'user', where: [{ field: 'id', value: p.userId }] });
     if (!user?.username) continue; // account gone
     const status = await visibleStatus(auth, hub, p.userId);
-    const theirs = await readSocial(auth, p.userId);
+    // One read for both their challenge settings and their look.
+    const { data } = await readUserData(auth, p.userId);
+    const theirs = data.social ?? { ...DEFAULT_SOCIAL };
+    const { avatar } = publicIdentity(identityFrom(data));
     const blocked = theirs.blocked.includes(userId);
     const name = publicUser(user).username;
     const friend = friends.has(p.userId);
     out.push({
       username: name.toLowerCase(),
       name,
+      avatar,
       friend,
       friendsSince: friend ? friends.get(p.userId) : null,
       wins: p.wins, losses: p.losses, draws: p.draws, games: p.games,

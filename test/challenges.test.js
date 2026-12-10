@@ -113,6 +113,8 @@ test('people you have played: online, offline, and who can be challenged', async
     await playedBefore(srv);
     let people = (await call(srv.base, 'GET', '/mp/people', { user: 'u-alice' })).body.people;
     assert.deepEqual(people.map((p) => [p.username, p.status, p.canChallenge, p.wins, p.losses]), [['bob', 'offline', false, 1, 0]]);
+    // Their look's avatar comes along (the default: their initial).
+    assert.equal(people[0].avatar, 'initial');
 
     const bob = await srv.lobby('u-bob');
     people = (await call(srv.base, 'GET', '/mp/people', { user: 'u-alice' })).body.people;
