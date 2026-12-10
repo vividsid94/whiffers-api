@@ -470,3 +470,42 @@ test('no rematch popup for someone who turned challenges off', async () => {
     assert.equal(bob.messages.some((m) => m.type === 'challenge'), false);
   } finally { srv.close(); }
 });
+
+test('people lists update live: coming online, leaving, hiding', async () => {
+  const srv = await startServer();
+  try {
+    await playedBefore(srv);
+    const alice = await srv.lobby('u-alice');
+    const peopleNotes = () => alice.messages.filter((m) => m.type === 'people').length;
+
+    // Bob opens a tab: Alice is told to refresh her list.
+    const bob = await srv.lobby('u-bob');
+    await until(() => peopleNotes() === 1);
+    // A second tab of his changes nothing she can see.
+    const bob2 = await srv.lobby('u-bob');
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(peopleNotes(), 1);
+    // Closing one tab: still online. Closing the last: offline, she's told.
+    bob2.ws.close();
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(peopleNotes(), 1);
+    bob.ws.close();
+    await until(() => peopleNotes() === 2);
+
+    // Carol has never played or befriended Bob: she hears nothing.
+    const carol = await srv.lobby('u-carol');
+    const bob3 = await srv.lobby('u-bob');
+    await until(() => peopleNotes() === 3);
+    assert.equal(carol.messages.filter((m) => m.type === 'people').length, 0);
+
+    // Bob hides himself while online: Alice is told (he now looks offline).
+    await call(srv.base, 'POST', '/mp/social', { user: 'u-bob', body: { showOnline: false } });
+    await until(() => peopleNotes() === 4);
+    // Hidden, his coming and going tells nobody anything.
+    bob3.ws.close();
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(peopleNotes(), 4);
+  } finally {
+    srv.close();
+  }
+});

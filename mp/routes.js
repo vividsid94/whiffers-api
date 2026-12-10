@@ -110,7 +110,22 @@ export function createMultiplayer({ store, auth, isAllowedOrigin, archive = null
   const isFull = async (userId) => !!(slots && userId) && slots.isFull(userId);
   const assertRoom = async (userId) => { if (await isFull(userId)) throw new HttpError(409, TOO_MANY_GAMES); };
   const theyAreFull = () => new HttpError(409, { error: 'opponent_full', reason: 'They already have 3 games going' });
-  const hub = createHub({ store, auth, isAllowedOrigin, now });
+  const hub = createHub({ store, auth, isAllowedOrigin, now, onStatusChange: (userId) => tellPeopleOf(userId) });
+  // Someone came online or went offline (or hid themselves): everyone whose
+  // people list has them - friends and people they've played - is told to
+  // fetch it again, so "online" dots change without waiting for a poll.
+  // Hidden players (showOnline off) always look offline, so coming and going
+  // tells nobody anything.
+  async function tellPeopleOf(userId, { force = false } = {}) {
+    try {
+      if (!force && !(await readSocial(auth, userId)).showOnline) return;
+      const ids = new Set((await opponentsOf(archive, userId)).map((p) => p.userId));
+      for (const f of await friendshipsFor(auth, userId)) if (f.relation === 'friends') ids.add(f.otherId);
+      for (const id of ids) hub.sendToUser(id, { type: 'people' });
+    } catch (err) {
+      console.error('[mp] people update failed:', err.message);
+    }
+  }
   const timers = new Map();
   // Direct challenges: an unanswered one tells both sides it's over.
   const book = createChallengeBook({
@@ -525,7 +540,11 @@ export function createMultiplayer({ store, auth, isAllowedOrigin, archive = null
       if (CHALLENGES_FROM.includes(req.body?.challengesFrom)) updated.challengesFrom = req.body.challengesFrom;
       if (REQUESTS_FROM.includes(req.body?.requestsFrom)) updated.requestsFrom = req.body.requestsFrom;
       updated.allowChallenges = updated.challengesFrom !== 'nobody';
-      res.json(await socialView(await writeSocial(auth, self.id, updated)));
+      const before = await readSocial(auth, self.id);
+      const saved = await writeSocial(auth, self.id, updated);
+      // Hiding or showing yourself while online changes what your people see.
+      if (before.showOnline !== saved.showOnline && hub.userStatus(self.id) === 'online') tellPeopleOf(self.id, { force: true });
+      res.json(await socialView(saved));
     } catch (err) { next(err); }
   });
   router.post('/social/block', moveLimiter, async (req, res, next) => {

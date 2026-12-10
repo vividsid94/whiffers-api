@@ -16,6 +16,9 @@
 //   (older tabs also send { type: 'busy' }; ignored)
 //   server -> { type: 'lobby' }                      you're in
 //   server -> challenge messages (challenges.js)
+//   server -> { type: 'people' }                     someone in your people
+//                                                    list came online or left:
+//                                                    fetch GET /mp/people again
 //
 // One API instance, so who's watching what is kept in memory.
 
@@ -27,7 +30,9 @@ export const SOCKET_PATH = '/mp/socket';
 const HELLO_TIMEOUT_MS = 10_000;
 const PING_MS = 25_000;
 
-export function createHub({ store, auth, isAllowedOrigin, now = Date.now }) {
+// onStatusChange(userId): called when a signed-in player's first tab joins
+// the lobby or their last one leaves (routes.js tells their people).
+export function createHub({ store, auth, isAllowedOrigin, now = Date.now, onStatusChange = () => {} }) {
   const watchers = new Map(); // gameId -> Set<{ ws, seat }>
   const lobby = new Map(); // userId -> Set<{ ws, busy }>
   const wss = new WebSocketServer({ noServer: true, maxPayload: 4 * 1024 });
@@ -102,9 +107,12 @@ export function createHub({ store, auth, isAllowedOrigin, now = Date.now }) {
         if (!userId) { send(ws, { type: 'error', error: 'sign_in_required' }); return ws.close(4003, 'sign in'); }
         clearTimeout(hello);
         inLobby = { ws, busy: msg.busy === true, userId };
+        const wasOffline = userStatus(userId) === 'offline';
         if (!lobby.has(userId)) lobby.set(userId, new Set());
         lobby.get(userId).add(inLobby);
-        return send(ws, { type: 'lobby' });
+        send(ws, { type: 'lobby' });
+        if (wasOffline) onStatusChange(userId);
+        return;
       }
       if (watching) return; // one game per socket
       if (msg?.type !== 'watch' || typeof msg.gameId !== 'string') return ws.close(4001, 'bad message');
@@ -134,6 +142,7 @@ export function createHub({ store, auth, isAllowedOrigin, now = Date.now }) {
         const set = lobby.get(inLobby.userId);
         set?.delete(inLobby);
         if (set && set.size === 0) lobby.delete(inLobby.userId);
+        if (userStatus(inLobby.userId) === 'offline') onStatusChange(inLobby.userId);
         return;
       }
       if (!watching) return;
