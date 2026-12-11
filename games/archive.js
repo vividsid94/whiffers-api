@@ -6,7 +6,7 @@
 // A record:
 // {
 //   id,                      the game's own id
-//   source: 'bot' | 'mp',
+//   source: 'bot' | 'mp' | 'film',   film: two bots (film/), watchedBy = who hit Watch
 //   mode, lexicon, dailyDate,
 //   seats: { 1: Seat, 2: Seat }   Seat = { userId, name, guest, botId }
 //                                 (a guest's name is always stored as "Guest")
@@ -27,8 +27,9 @@ import { featsForSeat } from '../auth/unlocks.js';
 export const GUEST_NAME = 'Guest';
 const clone = (v) => (v == null ? v : JSON.parse(JSON.stringify(v)));
 
-// Is this record worth keeping? (At least one signed-in player.)
-export const hasAccount = (record) => !!(record.seats[1]?.userId || record.seats[2]?.userId);
+// Is this record worth keeping? (At least one signed-in player, or a Film
+// Room game - two bots, kept for their profiles.)
+export const hasAccount = (record) => record.source === 'film' || !!(record.seats[1]?.userId || record.seats[2]?.userId);
 
 export function createMemoryArchive() {
   const records = new Map();

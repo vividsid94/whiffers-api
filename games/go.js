@@ -8,14 +8,14 @@ const GO_TIMEOUT_MS = 12000;
 
 export class BotUnavailableError extends Error {}
 
-export async function postGo(path, body) {
+export async function postGo(path, body, { timeoutMs = GO_TIMEOUT_MS } = {}) {
   let response;
   try {
     response = await fetch(`${GO_SERVICE_URL}${path}`, {
       method: 'POST',
       headers: goHeaders(), // the internal key, should these calls ever be locked too
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(GO_TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (err) {
     throw new BotUnavailableError(`Go ${path} unreachable: ${err.message}`);

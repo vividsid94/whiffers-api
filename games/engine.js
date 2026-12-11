@@ -231,10 +231,13 @@ function afterScorelessTurn(next, player) {
 // board and rack before it lands - Go is trusted for word validity in its
 // own lexicon, not for which tiles the bot actually holds. The score is
 // recomputed here with the same calculateScore the human gets.
+// opts.player: the bot's seat (2, unless it's a Film Room game where both
+// seats are bots).
 export function applyBotMove(state, move, opts = {}) {
-  assertTurn(state, 2);
+  const player = opts.player ?? 2;
+  assertTurn(state, player);
   if (move.isExchange) {
-    return applyExchange(state, 2, move.tiles.map(t => t.letter));
+    return applyExchange(state, player, move.tiles.map(t => t.letter));
   }
   const tiles = (move.tiles || []).filter(t => t.isNew).map(t => ({
     row: t.row, col: t.col, letter: String(t.letter).toUpperCase(), isBlank: !!t.isBlank,
@@ -245,14 +248,14 @@ export function applyBotMove(state, move, opts = {}) {
       throw new MoveError('invalid_move', 'Bot move lands on a taken square');
     }
   }
-  if (!rackHasTiles(state.racks[2], tiles.map(t => (t.isBlank ? '?' : t.letter)))) {
+  if (!rackHasTiles(state.racks[player], tiles.map(t => (t.isBlank ? '?' : t.letter)))) {
     throw new MoveError('invalid_move', "Bot move uses tiles it doesn't hold");
   }
   const afterBoard = clone(state.board);
   for (const t of tiles) afterBoard[t.row][t.col] = t.letter;
   const placement = validatePlacement(state.board, afterBoard);
   if (!placement.isValid) throw new MoveError('invalid_move', `Bot move: ${placement.reason}`);
-  return commitPlay(state, 2, tiles, placement.words, opts);
+  return commitPlay(state, player, tiles, placement.words, opts);
 }
 
 // `player` resigns (the human in a bot game): the game ends now and the

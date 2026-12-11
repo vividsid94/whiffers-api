@@ -8,7 +8,7 @@
 export const GATES = {
   endgamePuzzles: 'account',
   endgameSolver: 'account', // the game Viewer's endgame solver
-  askWally: 'account', // also Ask Wilma
+  askWally: 'guest', // also Ask Wilma. TEMP (2026-12-11): open for local play - back to 'account' before deploying
   analysis: 'account',
   sandbox: 'account',
   bringItToBoard: 'account', // word study's Bring It to the Board
@@ -34,4 +34,5 @@ export const ENGINE_CALLS = {
   'endgame-run': ['endgamePuzzles'],
   'simulate-series': ['sandbox', 'bringItToBoard'],
   'champ-moves': ['askWally'],
+  'defense-sim': ['askWally'], // Ask Wilma (defense): every move in one call
 };

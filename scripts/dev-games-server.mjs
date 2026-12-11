@@ -46,6 +46,8 @@ const slots = createSlots({ gamesPool, mpStore });
 app.use('/games', createGamesRouter(gamesPool, { auth, archive, slots }));
 const { createEngineRouter } = await import('../engine/routes.js');
 app.use('/engine', createEngineRouter({ auth }));
+const { createFilmRouter } = await import('../film/routes.js');
+app.use('/film', createFilmRouter({ auth, archive }));
 // Games end when your clock runs out (games/botClock.js), as on the real server.
 const { finishTimedOutGames, playOverdueBotTurns } = await import('../games/abandoned.js');
 setInterval(() => {
