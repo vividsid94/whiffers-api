@@ -116,12 +116,14 @@ export function mountAuth(app, auth, env = process.env, { archive = null } = {})
 
   // Unlocks the server can prove (auth/unlocks.js), folded into the player's
   // saved unlocks so each keeps the time it was first earned. Returns the
-  // saved progress as it now stands.
-  async function refreshUnlocks(userId) {
-    const stored = await readUserData(auth, userId);
-    const [lines, puzzles, friends] = await Promise.all([
-      archive ? archive.linesForUser(userId) : [],
-      readPuzzleStats(auth, userId),
+  // saved progress as it now stands. A caller that needs the player's game
+  // lines or puzzle stats itself (the profile) passes them in - as values or
+  // pending promises - so each is read once; every read here runs at once.
+  async function refreshUnlocks(userId, { lines: givenLines, puzzles: givenPuzzles } = {}) {
+    const [stored, lines, puzzles, friends] = await Promise.all([
+      readUserData(auth, userId),
+      givenLines ?? (archive ? archive.linesForUser(userId) : []),
+      givenPuzzles ?? readPuzzleStats(auth, userId),
       friendshipsFor(auth, userId).catch(() => []),
     ]);
     const since = friends.filter((f) => f.relation === 'friends').map((f) => f.at).filter(Number.isFinite).sort((a, b) => a - b)[0];
@@ -221,12 +223,19 @@ export function mountAuth(app, auth, env = process.env, { archive = null } = {})
   profiles.get('/:username', async (req, res) => {
     try {
       const user = req.profileUser;
-      const lines = archive ? await archive.linesForUser(user.id) : [];
+      // Their games and puzzle stats are read once, alongside their saved
+      // progress and friendships (refreshUnlocks), not one after another.
+      const linesP = archive ? archive.linesForUser(user.id) : Promise.resolve([]);
+      const puzzlesP = readPuzzleStats(auth, user.id);
+      // Don't let a failure surface as an unhandled rejection before
+      // refreshUnlocks awaits them; the awaits below still throw.
+      linesP.catch(() => {}); puzzlesP.catch(() => {});
+      const saved = (await refreshUnlocks(user.id, { lines: linesP, puzzles: puzzlesP })).data;
+      const [lines, puzzles] = await Promise.all([linesP, puzzlesP]);
       const joined = user.createdAt ? new Date(user.createdAt).getTime() : null;
       // Heads Will Roll: best score and which exhibits they've collected
       // (from their saved progress). Only ids and dates - the page decides
       // what a visitor may see of each.
-      const saved = (await refreshUnlocks(user.id)).data;
       const hwr = saved.hwr;
       // Unlocks: ids and dates only - the page hides secrets the visitor
       // hasn't found themselves.
@@ -235,7 +244,6 @@ export function mountAuth(app, auth, env = process.env, { archive = null } = {})
         best: hwr?.best ?? 0,
         exhibits: Object.entries(hwr?.exhibits ?? {}).map(([id, e]) => ({ id, at: e.at })).sort((a, b) => b.at.localeCompare(a.at)),
       };
-      const puzzles = await readPuzzleStats(auth, user.id);
       res.json({ profile: { username: publicUser(user).username, joinedAt: joined, ...identityFrom(saved) }, stats: await withCurrentNames(auth, profileStats(lines)), museum, puzzles, unlocks });
     } catch (err) {
       console.error('GET /profiles/:username failed:', err.message);
