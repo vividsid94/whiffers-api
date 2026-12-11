@@ -11,7 +11,9 @@ import { isAuthOrigin, CLIENT_IP_HEADER, USERNAME_PATTERN } from './auth.js';
 import { readUserData, writeUserData, MAX_DATA_BYTES } from './userData.js';
 import { identityFrom } from './looks.js';
 import { cleanResult, recordPuzzleResult, readPuzzleStats, createPuzzleLimiter } from './puzzles.js';
-import { summaryFor, detailFor } from '../games/archive.js';
+import { summaryFor, detailFor, summaryForSeat, botSeatOf } from '../games/archive.js';
+import { OPPONENTS } from '../rules/opponents.js';
+import { WINNY } from '../film/run.js';
 import { profileStats } from '../games/profile.js';
 import { friendshipsFor } from './friends.js';
 import { unlocksFromLines } from './unlocks.js';
@@ -278,4 +280,38 @@ export function mountAuth(app, auth, env = process.env, { archive = null } = {})
     }
   });
   app.use('/profiles', profiles);
+
+  // Bot profiles: /bots/<id> - every saved game a bot played (against
+  // signed-in players, and in the Film Room against other bots), with the
+  // same stats as a player's profile. Public, like profiles.
+  const BOTS = [...OPPONENTS, WINNY];
+  const bots = express.Router();
+  bots.use(cors());
+  bots.param('botId', (req, res, next, id) => {
+    req.bot = BOTS.find((b) => b.id === id);
+    if (!req.bot) return res.status(404).json({ error: 'No bot by that name' });
+    next();
+  });
+  bots.get('/:botId', async (req, res) => {
+    try {
+      const lines = archive ? await archive.linesForBot(req.bot.id) : [];
+      res.json({ bot: { id: req.bot.id, name: req.bot.name }, stats: await withCurrentNames(auth, profileStats(lines)) });
+    } catch (err) {
+      console.error('GET /bots/:botId failed:', err.message);
+      res.status(500).json({ error: 'Could not load that bot' });
+    }
+  });
+  bots.get('/:botId/games', async (req, res) => {
+    if (!archive) return res.json({ games: [], next: null });
+    try {
+      const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 20));
+      const before = req.query.before != null && /^\d+$/.test(String(req.query.before)) ? Number(req.query.before) : null;
+      const games = (await archive.listForBot(req.bot.id, { limit, before })).map((r) => summaryForSeat(r, botSeatOf(r, req.bot.id)));
+      res.json({ games: await withCurrentNames(auth, games), next: games.length === limit ? games[games.length - 1].endedAt : null });
+    } catch (err) {
+      console.error('GET /bots/:botId/games failed:', err.message);
+      res.status(500).json({ error: 'Could not load those games' });
+    }
+  });
+  app.use('/bots', bots);
 }

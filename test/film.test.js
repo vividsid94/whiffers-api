@@ -61,6 +61,15 @@ test('a film game plays out and is saved for both bots', async () => {
     assert.equal(saved.seats[1].botId, 'wally');
     assert.equal(saved.seats[2].botId, 'winny');
     assert.equal(saved.watchedBy, 'u1');
+
+    // It counts for both bots' profiles, each from its own side.
+    const [wally] = await archive.linesForBot('wally');
+    const [winny] = await archive.linesForBot('winny');
+    assert.equal(wally.opponent.botId, 'winny');
+    assert.equal(winny.opponent.botId, 'wally');
+    assert.equal(wally.you.score, winny.them.score);
+    assert.equal((await archive.listForBot('winny')).length, 1);
+    assert.equal((await archive.linesForBot('diana')).length, 0);
   } finally {
     server.close();
   }

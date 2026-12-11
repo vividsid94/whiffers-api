@@ -57,6 +57,23 @@ export function createMemoryArchive() {
         .slice(0, limit)
         .map(r => lineFor(r, userId));
     },
+    // Bot profiles: a bot's games, from its side (a bot in both seats
+    // counts as seat 1).
+    async listForBot(botId, { limit = 20, before = null } = {}) {
+      return [...records.values()]
+        .filter(r => botSeatOf(r, botId))
+        .filter(r => before == null || r.endedAt < before)
+        .sort((a, b) => b.endedAt - a.endedAt)
+        .slice(0, limit)
+        .map(clone);
+    },
+    async linesForBot(botId, { limit = 2000 } = {}) {
+      return [...records.values()]
+        .filter(r => botSeatOf(r, botId))
+        .sort((a, b) => b.endedAt - a.endedAt)
+        .slice(0, limit)
+        .map(r => lineForSeat(r, botSeatOf(r, botId)));
+    },
     // Any saved game by id (games/replays.js).
     async getById(id) {
       const r = records.get(id);
@@ -84,8 +101,26 @@ export async function ensureArchiveSchema(pool) {
     ALTER TABLE finished_games ADD COLUMN IF NOT EXISTS seat2_line JSONB;
     CREATE INDEX IF NOT EXISTS idx_finished_seat1 ON finished_games(seat1_user_id, ended_at DESC) WHERE seat1_user_id IS NOT NULL;
     CREATE INDEX IF NOT EXISTS idx_finished_seat2 ON finished_games(seat2_user_id, ended_at DESC) WHERE seat2_user_id IS NOT NULL;
+    -- Bot profiles: which bot sat where. Older games get theirs from the
+    -- saved record (only rows not filled in yet, so this is cheap after the
+    -- first run); their stats lines are worked out the first time the bot's
+    -- profile loads (linesForBot).
+    ALTER TABLE finished_games ADD COLUMN IF NOT EXISTS seat1_bot_id TEXT;
+    ALTER TABLE finished_games ADD COLUMN IF NOT EXISTS seat2_bot_id TEXT;
+    UPDATE finished_games SET seat1_bot_id = data->'seats'->'1'->>'botId'
+      WHERE seat1_bot_id IS NULL AND data->'seats'->'1'->>'botId' IS NOT NULL;
+    UPDATE finished_games SET seat2_bot_id = data->'seats'->'2'->>'botId'
+      WHERE seat2_bot_id IS NULL AND data->'seats'->'2'->>'botId' IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_finished_bot1 ON finished_games(seat1_bot_id, ended_at DESC) WHERE seat1_bot_id IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_finished_bot2 ON finished_games(seat2_bot_id, ended_at DESC) WHERE seat2_bot_id IS NOT NULL;
   `);
 }
+
+// Which seat a bot played in this game (1 if it played itself), or null.
+export const botSeatOf = (record, botId) => (record.seats[1]?.botId === botId ? 1 : record.seats[2]?.botId === botId ? 2 : null);
+
+// The stats line stored for a seat: signed-in players and bots get one.
+const storedLine = (record, seat) => (record.seats[seat]?.userId || record.seats[seat]?.botId ? lineForSeat(record, seat) : null);
 
 const fromRow = (row) => (row ? { ...row.data, id: row.id } : null);
 
@@ -95,11 +130,11 @@ export function createPgArchive(pool) {
       if (!hasAccount(record)) return false;
       const { id, ...data } = record;
       const { rowCount } = await pool.query(
-        `INSERT INTO finished_games (id, source, mode, seat1_user_id, seat2_user_id, ended_at, data, seat1_line, seat2_line)
-         VALUES ($1, $2, $3, $4, $5, to_timestamp($6 / 1000.0), $7, $8, $9)
+        `INSERT INTO finished_games (id, source, mode, seat1_user_id, seat2_user_id, ended_at, data, seat1_line, seat2_line, seat1_bot_id, seat2_bot_id)
+         VALUES ($1, $2, $3, $4, $5, to_timestamp($6 / 1000.0), $7, $8, $9, $10, $11)
          ON CONFLICT (id) DO NOTHING`,
         [id, record.source, record.mode, record.seats[1]?.userId ?? null, record.seats[2]?.userId ?? null, record.endedAt, data,
-          record.seats[1]?.userId ? lineForSeat(record, 1) : null, record.seats[2]?.userId ? lineForSeat(record, 2) : null],
+          storedLine(record, 1), storedLine(record, 2), record.seats[1]?.botId ?? null, record.seats[2]?.botId ?? null],
       );
       return rowCount > 0;
     },
@@ -137,6 +172,38 @@ export function createPgArchive(pool) {
       }
       return lines;
     },
+    // Bot profiles: a bot's games, newest first, and their stats lines (the
+    // seat-1 line when the bot played itself). Lines missing from older
+    // games are worked out once and stored, as for players.
+    async listForBot(botId, { limit = 20, before = null } = {}) {
+      const { rows } = await pool.query(
+        `SELECT id, data FROM finished_games
+         WHERE (seat1_bot_id = $1 OR seat2_bot_id = $1)
+           AND ($2::bigint IS NULL OR ended_at < to_timestamp($2 / 1000.0))
+         ORDER BY ended_at DESC LIMIT $3`,
+        [botId, before, limit],
+      );
+      return rows.map(fromRow);
+    },
+    async linesForBot(botId, { limit = 2000 } = {}) {
+      const { rows } = await pool.query(
+        `SELECT id, CASE WHEN seat1_bot_id = $1 THEN seat1_line ELSE seat2_line END AS line
+         FROM finished_games WHERE seat1_bot_id = $1 OR seat2_bot_id = $1
+         ORDER BY ended_at DESC LIMIT $2`,
+        [botId, limit],
+      );
+      const lines = [];
+      for (const row of rows) {
+        if (row.line?.feats && row.line.v >= 2) { lines.push(row.line); continue; }
+        const record = await this.getById(row.id);
+        const seat = record && botSeatOf(record, botId);
+        if (!seat) continue;
+        const line = lineForSeat(record, seat);
+        lines.push(line);
+        await pool.query(`UPDATE finished_games SET seat${seat}_line = $1 WHERE id = $2`, [line, row.id]).catch(() => {});
+      }
+      return lines;
+    },
     // Any saved game by id (games/replays.js).
     async getById(id) {
       const { rows } = await pool.query('SELECT id, data FROM finished_games WHERE id = $1', [id]);
@@ -169,7 +236,7 @@ const seatOf = (record, userId) => (record.seats[1]?.userId === userId ? 1 : rec
 // One line of your game history: from your side.
 export const summaryFor = (record, userId) => summaryForSeat(record, seatOf(record, userId));
 
-function summaryForSeat(record, me) {
+export function summaryForSeat(record, me) {
   const opp = me === 1 ? 2 : 1;
   const final = record.state.final ?? {};
   const scores = { 1: final.player1Score, 2: final.player2Score };
