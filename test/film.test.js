@@ -80,6 +80,8 @@ test('signed in only, real bots only, and only your own games', async () => {
   try {
     assert.equal((await call('', { method: 'POST', body: { bots: ['wally', 'winny'] }, user: null })).status, 401);
     assert.equal((await call('', { method: 'POST', body: { bots: ['wally', 'nobody'] } })).status, 400);
+    assert.equal((await call('', { method: 'POST', body: { bots: ['wally', 'allstar'] } })).status, 400);
+    assert.equal((await call('', { method: 'POST', body: { bots: ['wally', 'wally'] } })).status, 400);
     const { id } = await (await call('', { method: 'POST', body: { bots: ['diana', 'wally'] } })).json();
     assert.equal((await call(`/${id}`, { user: 'u2' })).status, 404);
   } finally {

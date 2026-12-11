@@ -116,8 +116,8 @@ export function createFilmRouter({ auth = null, archive = null, run = playFilmTu
   router.post('/', requireUser, createLimiter, (req, res) => {
     sweep();
     const ids = req.body?.bots;
-    if (!Array.isArray(ids) || ids.length !== 2 || !ids.every(filmBot)) {
-      return res.status(400).json({ error: 'invalid_request', reason: 'Pick two bots' });
+    if (!Array.isArray(ids) || ids.length !== 2 || !ids.every(filmBot) || ids[0] === ids[1]) {
+      return res.status(400).json({ error: 'invalid_request', reason: 'Pick two different bots' });
     }
     for (const f of films.values()) {
       if (f.userId === req.filmUser.id && f.status === 'running') {

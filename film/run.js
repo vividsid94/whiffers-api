@@ -12,8 +12,10 @@ import { buildBoardForRequest } from '../rules/boardRequest.js';
 import { OPPONENTS, getOpponent, pickBotMove, candidatesNeeded } from '../rules/opponents.js';
 
 export const WINNY = { id: 'winny', name: 'Winny' };
-// Everyone on the opponent picker, plus Winny (Film Room only for now).
-export const FILM_BOTS = [...OPPONENTS.filter((o) => !o.retired), WINNY];
+// Who can be watched: Diana, Wally and Winny (the level bots - Rookie, Pro,
+// All-Star - aren't worth the film).
+const FILM_IDS = ['diana', 'wally', 'winny'];
+export const FILM_BOTS = FILM_IDS.map((id) => (id === WINNY.id ? WINNY : OPPONENTS.find((o) => o.id === id)));
 export const filmBot = (id) => FILM_BOTS.find((b) => b.id === id) ?? null;
 
 const other = (seat) => (seat === 1 ? 2 : 1);
