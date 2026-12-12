@@ -10,6 +10,9 @@ export const OPPONENTS = [
   { id: 'allstar', name: 'All-Star', rank: 3, allStar: true },
   { id: 'diana', name: 'Diana', persona: 'diana' },
   { id: 'wally', name: 'Wally', rank: 1 },
+  // Winny (2026-12-12): her whole move comes from Go's /winny-move (the W0.6
+  // defense formula, scrabble-move-generator winny.go), like the Film Room.
+  { id: 'winny', name: 'Winny', winny: true },
   // Retired 2026-12-08 (too close to Rookie): off the picker, but games
   // already going can still be finished.
   { id: 'novice', name: 'Novice', rank: 30, retired: true },

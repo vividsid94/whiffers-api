@@ -18,6 +18,27 @@ const FILM_IDS = ['diana', 'wally', 'winny'];
 export const FILM_BOTS = FILM_IDS.map((id) => (id === WINNY.id ? WINNY : OPPONENTS.find((o) => o.id === id)));
 export const filmBot = (id) => FILM_BOTS.find((b) => b.id === id) ?? null;
 
+// "You (as Winny)": the watcher picks Winny's moves from her candidate table
+// so we can learn how they play defense (FILM_ROOM_PLAN.md). Local only -
+// the server has to be started with FILM_HUMAN=1.
+export const ME = { id: 'me', name: 'You (as Winny)' };
+export const humanAllowed = () => process.env.FILM_HUMAN === '1';
+export const seatBot = (id) => (id === ME.id ? (humanAllowed() ? ME : null) : filmBot(id));
+
+// Plays one of Winny's moves (hers, or the one a person picked).
+export function applyWinnyMove(state, seat, action, move, candidates = []) {
+  if (action === 'pass' || !move) return applyPass(state, seat);
+  if (action === 'exchange' || move.isExchange) {
+    try {
+      return applyExchange(state, seat, move.tiles.map((t) => t.letter));
+    } catch (err) {
+      if (!(err instanceof MoveError)) throw err;
+      return applyPass(state, seat);
+    }
+  }
+  return applyFirstLegal(state, seat, move, candidates.map((c) => c.move));
+}
+
 const other = (seat) => (seat === 1 ? 2 : 1);
 // Her endgame solve is capped at 10 s in Go; this leaves room for the sims.
 const WINNY_TIMEOUT_MS = 45_000;
@@ -49,14 +70,20 @@ const unseenFor = (state, seat) => [...state.bag, ...state.racks[other(seat)]].j
 // Plays the current seat's turn. Returns { state, winny } - winny is null
 // unless Winny moved: { how, candidates, pick } (pick = index into
 // candidates, or -1).
+//
+// For "me" (a person playing Winny's seat) it returns { state, ask } instead
+// when there's a real choice: ask = { candidates } (Wally's order), and the
+// router waits for the pick (applyWinnyMove). Turns with one option, and the
+// endgame, play themselves as Winny would.
 export async function playFilmTurn(state) {
   const seat = state.currentPlayer;
   const botId = state.film.bots[seat];
   const me = state.scores[seat];
   const them = state.scores[other(seat)];
 
-  if (botId === WINNY.id) {
-    const res = await postGo('/winny-move', {
+  if (botId === WINNY.id || botId === ME.id) {
+    const explore = botId === ME.id;
+    const body = {
       board: buildBoardForRequest(state.board, state.blankTiles),
       rack: state.racks[seat].join(''),
       unseen: unseenFor(state, seat),
@@ -64,23 +91,20 @@ export async function playFilmTurn(state) {
       opponentScore: them,
       scorelessRun: state.scorelessRun,
       lexicon: state.lexicon,
-    }, { timeoutMs: WINNY_TIMEOUT_MS });
+      ...(explore ? { explore: true } : {}),
+    };
+    // A person: the list first (quick, shown at once), then the sims.
+    const res = await postGo('/winny-move', explore ? { ...body, listOnly: true } : body, { timeoutMs: WINNY_TIMEOUT_MS });
     const candidates = res.candidates ?? [];
+    if (explore && res.how === 'defense' && candidates.length > 1) {
+      // The router sims in batches (simBatch(n): n more racks per move) so
+      // the numbers fill in live.
+      const simBatch = (n) => postGo('/winny-move', { ...body, sims: n }, { timeoutMs: WINNY_TIMEOUT_MS }).then((r) => r.candidates ?? []);
+      return { state, ask: { candidates, simBatch } };
+    }
     const same = (a, b) => !!a && !!b && a.position === b.position && a.word === b.word;
     const winny = { how: res.how, candidates, pick: candidates.findIndex((c) => same(c.move, res.move)) };
-    let next;
-    if (res.action === 'pass' || !res.move) next = applyPass(state, seat);
-    else if (res.action === 'exchange' || res.move.isExchange) {
-      try {
-        next = applyExchange(state, seat, res.move.tiles.map((t) => t.letter));
-      } catch (err) {
-        if (!(err instanceof MoveError)) throw err;
-        next = applyPass(state, seat);
-      }
-    } else {
-      next = applyFirstLegal(state, seat, res.move, candidates.map((c) => c.move));
-    }
-    return { state: next, winny };
+    return { state: applyWinnyMove(state, seat, res.action, res.move, candidates), winny };
   }
 
   const opponent = getOpponent(botId);

@@ -9,8 +9,14 @@ import { applyBotMove, applyExchange, applyPass, MoveError } from './engine.js';
 import { runDrawbackBotTurn, DrawbacksUnavailableError } from './drawbacks.js';
 import { postGo, goRequest, BotUnavailableError } from './go.js';
 import { runInchBotTurn } from './inch.js';
+import { applyWinnyMove } from '../film/run.js';
+import { buildBoardForRequest } from '../rules/boardRequest.js';
 
 export { BotUnavailableError };
+
+// Winny sims her candidates and may run the endgame solver (capped at 10 s
+// in Go), so she gets longer than a plain move request.
+const WINNY_TIMEOUT_MS = 45_000;
 
 // Same "big play" bar the frontend's Ease the Blow uses.
 const EASE_BIG_PLAY_SCORE_THRESHOLD = 40;
@@ -47,7 +53,18 @@ export async function runBotTurn(state) {
   let next;
   let mood = state.opponentMood;
 
-  if (opponent?.persona) {
+  if (opponent?.winny) {
+    const res = await postGo('/winny-move', {
+      board: buildBoardForRequest(state.board, state.blankTiles),
+      rack: state.racks[2].join(''),
+      unseen: [...state.bag, ...state.racks[1]].join(''),
+      myScore: state.scores[2],
+      opponentScore: state.scores[1],
+      scorelessRun: state.scorelessRun,
+      lexicon: state.lexicon,
+    }, { timeoutMs: WINNY_TIMEOUT_MS });
+    next = applyWinnyMove(state, 2, res.action, res.move, res.candidates ?? []);
+  } else if (opponent?.persona) {
     const turn = await postGo('/bot-turn', {
       ...goRequest(state),
       persona: opponent.persona,

@@ -179,8 +179,13 @@ const slots = createSlots({ gamesPool: pool, mpStore });
 app.use('/games', createGamesRouter(pool, { auth, archive, slots }));
 // The move generator's expensive calls, gated by sign-in (engine/).
 app.use('/engine', createEngineRouter({ auth }));
-// Film Room: two bots play, a signed-in player watches (film/).
-app.use('/film', createFilmRouter({ auth, archive }));
+// Film Room: two bots play, a signed-in player watches (film/). User testing
+// only since 2026-12-12: off in Railway's production environment (Railway
+// sets RAILWAY_ENVIRONMENT_NAME itself), on in staging and locally - same as
+// the frontend's FEATURE_FLAGS.filmRoom.
+if (process.env.RAILWAY_ENVIRONMENT_NAME !== 'production') {
+  app.use('/film', createFilmRouter({ auth, archive }));
+}
 // Multiplayer (mp/, MULTIPLAYER_PLAN.md): its own CORS and body parsing.
 const multiplayer = createMultiplayer({ store: mpStore, auth, isAllowedOrigin, archive, slots });
 app.use('/mp', multiplayer.router);

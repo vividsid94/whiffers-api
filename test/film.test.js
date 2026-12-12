@@ -103,3 +103,65 @@ test('one game at a time', async () => {
     server.close();
   }
 });
+
+test('"You (as Winny)": the game waits for your pick, logs it, and saves no profile game', async () => {
+  const fsMod = await import('fs');
+  const os = await import('os');
+  const pathMod = await import('path');
+  const file = pathMod.join(os.tmpdir(), `winny-picks-${Date.now()}.jsonl`);
+  process.env.FILM_PICKS_FILE = file;
+  process.env.FILM_HUMAN = '1';
+  // Wally passes; "me" gets asked once (swap one tile or swap two), then passes.
+  let asked = false;
+  const run = async (state) => {
+    if (state.film.bots[state.currentPlayer] === 'me' && !asked) {
+      asked = true;
+      const rack = state.racks[state.currentPlayer];
+      const swap = (n) => ({ move: { isExchange: true, word: '', position: '', score: 0, tiles: rack.slice(0, n).map((letter) => ({ letter })) }, staticRank: n, equity: 10 - n, leave: rack.slice(n).join(''), avgReply: 30 - n, bingoPct: 10 });
+      return { state, ask: { candidates: [swap(1), swap(2)] } };
+    }
+    return passEveryTurn(state);
+  };
+  const { server, archive, call } = await start({ run });
+  try {
+    const { id } = await (await call('', { method: 'POST', body: { bots: ['wally', 'me'] } })).json();
+    let body;
+    for (let i = 0; i < 50 && !body?.waiting; i++) {
+      body = await (await call(`/${id}`)).json();
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assert.equal(body.waiting.candidates.length, 2);
+    assert.equal((await call(`/${id}/pick`, { method: 'POST', body: { index: 5 } })).status, 400);
+    assert.equal((await call(`/${id}/pick`, { method: 'POST', body: { index: 1, reason: 'lane' } })).status, 200);
+    const done = await untilDone(call, id);
+    assert.equal(done.status, 'done');
+    const swapped = done.events.find((e) => e.winny?.how === 'you');
+    assert.equal(swapped.winny.pick, 1);
+    assert.equal(swapped.entry.type, 'exchange');
+    assert.equal((await call(`/${id}/reason`, { method: 'POST', body: { turn: swapped ? 2 : 0, reason: 'leave' } })).status, 200);
+
+    const lines = fsMod.readFileSync(file, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    assert.deepEqual(lines.map((l) => l.type), ['pick', 'game', 'reason']);
+    assert.equal(lines[0].pickRank, 2);
+    assert.equal(lines[0].reason, 'lane');
+    assert.equal(lines[0].candidates.length, 2);
+    assert.equal(lines[0].board.length, 15);
+    assert.equal(await archive.getById(id), null);
+  } finally {
+    server.close();
+    delete process.env.FILM_HUMAN;
+    delete process.env.FILM_PICKS_FILE;
+    fsMod.rmSync(file, { force: true });
+  }
+});
+
+test('"You (as Winny)" is refused unless the server allows it', async () => {
+  const { server, call } = await start();
+  try {
+    assert.equal((await call('', { method: 'POST', body: { bots: ['wally', 'me'] } })).status, 400);
+    const bots = (await (await call('/bots')).json()).bots.map((b) => b.id);
+    assert.ok(!bots.includes('me'));
+  } finally {
+    server.close();
+  }
+});
