@@ -202,6 +202,7 @@ function friendGameItem(g, userId, now) {
     theirScore: g.state.scores[opp],
     yourTurn,
     moves: g.state.history?.length ?? 0,
+    cheesed: !!g.state.cheese?.[seat],
     clock: {
       player1Ms: mpTimeLeft(g.clock, seat, g.state.currentPlayer, now),
       initialMs: g.clock.initialMs,
@@ -329,6 +330,7 @@ export function createGamesRouter(pool, { auth = null, archive = null, slots = n
         theirScore: row.state.scores[2],
         yourTurn: row.state.currentPlayer === 1,
         moves: row.state.history?.length ?? 0,
+        cheesed: !!row.state.cheese?.[1],
         clock: botClockView(row.state, now),
       }));
       const friends = slots ? (await slots.friendGames(player.userId)).map((g) => friendGameItem(g, player.userId, now)) : [];
