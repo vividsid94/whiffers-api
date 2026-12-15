@@ -263,7 +263,9 @@ export function applyBotMove(state, move, opts = {}) {
 export function applyResign(state, player = 1) {
   if (state.ended) throw new MoveError('game_over', 'The game is over');
   const next = clone(state);
-  next.history.push({ player, type: 'resign', placed: [], words: [], score: 0, total: next.scores[player] });
+  // The rack they resigned holding, like every other turn records it, so
+  // the replay can show it (it was missing before 2026-12-15).
+  next.history.push({ player, type: 'resign', placed: [], words: [], score: 0, total: next.scores[player], rack: next.racks[player].join('') });
   return finalize(next, 'resigned');
 }
 
