@@ -35,4 +35,5 @@ export const ENGINE_CALLS = {
   'simulate-series': ['sandbox', 'bringItToBoard'],
   'champ-moves': ['askWally'],
   'defense-sim': ['askWally'], // Ask Wilma (defense): every move in one call
+  'game-top-moves': ['askWally'], // the Viewer's Ask Wally Auto: every turn of a game in one call
 };
