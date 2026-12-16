@@ -13,6 +13,11 @@ export const OPPONENTS = [
   // Winny (2026-12-12): her whole move comes from Go's /winny-move (the W0.6
   // defense formula, scrabble-move-generator winny.go), like the Film Room.
   { id: 'winny', name: 'Winny', winny: true },
+  // BS-only bluffers (2026-12-16, whiffers/BS_PLAN.md step 5): Go's move at
+  // their rank, then their own dials in games/bsBrain.js (BS_DIALS).
+  { id: 'vera', name: 'Vera', rank: 2, bsOnly: true },
+  { id: 'bea', name: 'Bea', rank: 4, bsOnly: true },
+  { id: 'ace', name: 'Ace', rank: 1, bsOnly: true },
   // Retired 2026-12-08 (too close to Rookie): off the picker, but games
   // already going can still be finished.
   { id: 'novice', name: 'Novice', rank: 30, retired: true },

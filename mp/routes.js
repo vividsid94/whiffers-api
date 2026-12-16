@@ -186,7 +186,7 @@ export function createMultiplayer({ store, auth, isAllowedOrigin, archive = null
     saveFinished(archive, {
       id: game.id,
       source: 'mp',
-      mode: game.settings.mode === 'drawbacks' ? 'drawbacks' : 'classic',
+      mode: ['drawbacks', 'bs'].includes(game.settings.mode) ? game.settings.mode : 'classic',
       lexicon: game.settings.lexicon,
       dailyDate: null,
       seats: { 1: seat(game.seats[1]), 2: seat(game.seats[2]) },
@@ -363,7 +363,7 @@ export function createMultiplayer({ store, auth, isAllowedOrigin, archive = null
           if (game.lastMoves?.[seat] === clientMoveId) return game;
           let result;
           try {
-            result = await applyMove(game, seat, kind, payload, now());
+            result = await applyMove(game, seat, kind, payload, now(), { claim: req.body?.claim });
           } catch (err) {
             if (err instanceof MoveError) {
               if (err.code === 'invalid_move') {
@@ -390,6 +390,8 @@ export function createMultiplayer({ store, auth, isAllowedOrigin, archive = null
   router.post('/games/:id/play', moveLimiter, moveRoute('play', (b) => parseTiles(b?.tiles)));
   router.post('/games/:id/exchange', moveLimiter, moveRoute('exchange', (b) => parseLetters(b?.tiles)));
   router.post('/games/:id/pass', moveLimiter, moveRoute('pass', () => null));
+  // BS: accept or challenge the other seat's face-down play.
+  router.post('/games/:id/decide', moveLimiter, moveRoute('decide', (b) => b?.decision));
 
   router.post('/games/:id/resign', moveLimiter, async (req, res, next) => {
     try {

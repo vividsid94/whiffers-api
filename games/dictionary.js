@@ -36,3 +36,20 @@ export function preloadDictionaries() {
     if (!sets.has(lexicon)) load(lexicon);
   }
 }
+
+// Every word of one length, for BS Wally (games/bsBrain.js): he lists the
+// real words that fit the squares a face-down play covers. Built once per
+// lexicon on first use.
+const byLength = new Map();
+
+export function wordsOfLength(lexicon, length) {
+  let lists = byLength.get(lexicon);
+  if (!lists) {
+    lists = [];
+    for (const word of sets.get(lexicon) ?? load(lexicon)) {
+      (lists[word.length] ??= []).push(word);
+    }
+    byLength.set(lexicon, lists);
+  }
+  return lists[length] ?? [];
+}

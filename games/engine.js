@@ -68,7 +68,8 @@ export function createState({ mode, lexicon, opponentId, dailyDate = null, bag, 
   };
 }
 
-function assertTurn(state, player) {
+// Exported for games/bs.js (BS mode builds its turns from these).
+export function assertTurn(state, player) {
   if (state.ended) throw new MoveError('game_over', 'The game is over');
   if (state.currentPlayer !== player) throw new MoveError('not_your_turn', 'Not your turn');
 }
@@ -78,7 +79,7 @@ function assertTurn(state, player) {
 // (after dictionary checks) and the bot path (Go's move, already legal).
 // opts (Drawbacks only): score - what the play scores under the player's
 // drawback (Nerf War); extra - more fields for the history entry.
-function commitPlay(state, player, tiles, words, opts = {}) {
+export function commitPlay(state, player, tiles, words, opts = {}) {
   const next = clone(state);
   const afterBoard = clone(state.board);
   const newBlanks = [];
@@ -209,7 +210,7 @@ export function applyPass(state, player) {
   return afterScorelessTurn(next, player);
 }
 
-function afterScorelessTurn(next, player) {
+export function afterScorelessTurn(next, player) {
   next.scorelessRun += 1;
   if (next.scorelessRun >= SCORELESS_TURNS_TO_END) {
     // Drawbacks: six scoreless turns on an empty board means neither

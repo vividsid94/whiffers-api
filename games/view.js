@@ -46,6 +46,7 @@ export function toClientSnapshot(gameId, version, state, opts = {}) {
     unseen: alphabetizeRack([...state.bag, ...state.racks[opp]]),
     history: toClientHistory(state, me, reveal),
     drawbacks: state.drawbacks ? toClientDrawbacks(state, me, reveal) : undefined,
+    bs: state.bs ? toClientBs(state.bs, me) : undefined,
     ended: state.ended,
     endReason: state.endReason,
     final: state.ended ? viewFinal(state.final, me, state.racks[opp]) : null,
@@ -146,5 +147,25 @@ function toClientHistoryEntry(h, state, me, reveal, hiddenSoFar = 0) {
     if (h.exchanged) entry.exchanged = h.exchanged;
   }
   if (h.type === 'exchange') entry.exchangedCount = h.exchanged.length;
+  // BS: the claim and how it was decided. Everything here was flipped face
+  // up when it was decided, so it's public.
+  if (h.bs) entry.bs = h.bs;
   return entry;
+}
+
+// BS (games/bs.js): a face-down play shows its owner everything, and its
+// opponent only where the tiles are and the claim - never the letters, the
+// real score or whether it's a bluff. The last resolution was flipped face
+// up for both, so it's shown whole.
+function toClientBs(bs, me) {
+  const view = (p) => (p === me ? 1 : 2);
+  const p = bs.pending;
+  let pending = null;
+  if (p) {
+    pending = p.player === me
+      ? { player: 1, tiles: p.tiles, claim: p.claim, realScore: p.realScore, invalidWords: p.invalidWords, bluff: p.bluff }
+      : { player: 2, squares: p.tiles.map(({ row, col }) => ({ row, col })), claim: p.claim };
+  }
+  const last = bs.last ? { ...bs.last, player: view(bs.last.player), decider: view(bs.last.decider) } : null;
+  return { pending, last };
 }

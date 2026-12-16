@@ -9,6 +9,9 @@ import { applyBotMove, applyExchange, applyPass, MoveError } from './engine.js';
 import { runDrawbackBotTurn, DrawbacksUnavailableError } from './drawbacks.js';
 import { postGo, goRequest, BotUnavailableError } from './go.js';
 import { runInchBotTurn } from './inch.js';
+import { runBsBotTurn } from './bs.js';
+import { bsDials } from './bsBrain.js';
+import { isValidWord, wordsOfLength } from './dictionary.js';
 import { applyWinnyMove } from '../film/run.js';
 import { buildBoardForRequest } from '../rules/boardRequest.js';
 
@@ -49,6 +52,11 @@ export async function runBotTurn(state) {
   }
   // Inch: Wally aims for a play around 15th-best, scored by its rank (inch.js).
   if (state.mode === 'inch') return { state: await runInchBotTurn(state), mood: state.opponentMood };
+  // BS: Wally decides your face-down play, then plays his own face down (bs.js).
+  if (state.mode === 'bs') return { state: await runBsBotTurn(state, {
+    isValidWord: (w) => isValidWord(state.lexicon, w),
+    wordsOfLength: (n) => wordsOfLength(state.lexicon, n),
+  }, Math.random, { dials: bsDials(state.opponentId) }), mood: state.opponentMood };
   const opponent = getOpponent(state.opponentId);
   let next;
   let mood = state.opponentMood;
@@ -99,6 +107,13 @@ export async function runBotTurn(state) {
 // What the client needs to stage the bot's move (sound, pause, bingo) -
 // public info only: the move itself is on the board already.
 export function summarizeBotMove(beforeState, afterState) {
+  // BS: what Wally did (decided your play, put his own down) is all in the
+  // snapshot's bs field; nothing of his face-down play may leak here.
+  if (afterState.mode === 'bs') {
+    const changed = afterState.history.length !== beforeState.history.length
+      || JSON.stringify(afterState.bs) !== JSON.stringify(beforeState.bs);
+    return changed ? { status: 'done', type: 'bs', mood: afterState.opponentMood } : null;
+  }
   const entry = afterState.history[afterState.history.length - 1];
   if (!entry || entry.player !== 2 || afterState.history.length === beforeState.history.length) return null;
   return {

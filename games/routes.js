@@ -11,6 +11,7 @@
 //   POST /games/:id/pass            human pass, then the bot replies
 //   POST /games/:id/resign          human resigns
 //   POST /games/:id/bot-turn        run a pending bot turn (bot first, or Go was down)
+//   POST /games/:id/decide          BS: accept or challenge Wally's face-down play
 //
 // A move response is { human, afterHuman, bot, state }: afterHuman is the
 // snapshot right after the human's move, so the client can show it before
@@ -31,6 +32,7 @@ import { toClientSnapshot } from './view.js';
 import { runBotTurn, summarizeBotMove, BotUnavailableError } from './bot.js';
 import { botReply } from './botReply.js';
 import { applyHumanInchPlay, applyHumanInchExchange } from './inch.js';
+import { createBsState, applyBsPlay, resolveBs, assertNoPending, BS_DECISIONS } from './bs.js';
 import { MAX_ACTIVE_GAMES, TOO_MANY_GAMES } from './slots.js';
 import { timeLeft as mpTimeLeft } from '../mp/clock.js';
 import { classicDeal, dailyDeal, isDailyAvailable, isPlayableDailyDate } from './daily.js';
@@ -47,7 +49,7 @@ import {
   afterDrawbackMove, DrawbacksUnavailableError, DRAWBACK_IDS,
 } from './drawbacks.js';
 
-const MODES = ['classic', 'daily', 'drawbacks', 'inch'];
+const MODES = ['classic', 'daily', 'drawbacks', 'inch', 'bs'];
 const OPPONENT_IDS = OPPONENTS.map(o => o.id);
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const MOVE_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
@@ -168,6 +170,9 @@ function moveErrorToHttp(err, snapshot) {
 }
 
 function humanSummary(state) {
+  // BS: your play is face down or just decided - the snapshot's bs field
+  // says which; there may be no entry of yours yet.
+  if (state.mode === 'bs') return { type: 'bs' };
   const entry = [...state.history].reverse().find(h => h.player === 1);
   return {
     type: entry.type,
@@ -343,7 +348,7 @@ export function createGamesRouter(pool, { auth = null, archive = null, slots = n
   router.post('/', createLimiter, async (req, res, next) => {
     try {
       const { mode, lexicon = 'NWL23', opponentId = DEFAULT_OPPONENT_ID, dailyDate } = req.body ?? {};
-      if (!MODES.includes(mode)) throw bad('mode must be classic, daily, drawbacks or inch');
+      if (!MODES.includes(mode)) throw bad('mode must be classic, daily, drawbacks, inch or bs');
       if (!SUPPORTED_GAME_LEXICONS.includes(lexicon)) throw bad('unsupported lexicon');
       if (!OPPONENT_IDS.includes(opponentId)) throw bad('unknown opponent');
 
@@ -360,7 +365,11 @@ export function createGamesRouter(pool, { auth = null, archive = null, slots = n
         deal = classicDeal();
       }
       const picks = mode === 'drawbacks' ? parseDrawbackPicks(req.body?.drawbackIds) : null;
-      if (mode === 'drawbacks' || mode === 'inch') opponent = DEFAULT_OPPONENT_ID; // Drawbacks and Inch are always against Wally
+      if (mode === 'drawbacks' || mode === 'inch') opponent = DEFAULT_OPPONENT_ID; // Drawbacks and Inch are always against Wally (for now)
+      // BS: Wally or one of the bluffers; the bluffers play nothing else.
+      const bsOnly = OPPONENTS.find(o => o.id === opponent)?.bsOnly;
+      if (mode === 'bs' && !bsOnly) opponent = DEFAULT_OPPONENT_ID;
+      if (mode !== 'bs' && bsOnly) throw bad('that opponent only plays BS');
       const clockSettings = parseClockSettings(req.body);
       if (!clockSettings) throw bad('minutes must be 1-60 and overtimeMinutes 0-3');
 
@@ -377,6 +386,7 @@ export function createGamesRouter(pool, { auth = null, archive = null, slots = n
       // Your clock, kept here (games/botClock.js). If Wally moves first it
       // starts when his move is saved.
       state.clock = newBotClock(clockSettings, Date.now());
+      if (mode === 'bs') state.bs = createBsState();
       if (mode === 'drawbacks') {
         state.drawbacks = createDrawbackState(picks);
         state = applyOpeningDeal(state);
@@ -498,6 +508,7 @@ export function createGamesRouter(pool, { auth = null, archive = null, slots = n
         const isValid = (w) => isValidWord(state.lexicon, w);
         if (state.mode === 'drawbacks') return applyHumanDrawbackPlay(state, tiles, isValid);
         if (state.mode === 'inch') return applyHumanInchPlay(state, tiles, isValid);
+        if (state.mode === 'bs') return applyBsPlay(state, 1, tiles, req.body?.claim, isValid);
         return applyHumanPlay(state, tiles, isValid);
       });
     } catch (err) {
@@ -511,6 +522,7 @@ export function createGamesRouter(pool, { auth = null, archive = null, slots = n
       await humanMove(req, res, (state) => {
         if (state.mode === 'drawbacks') return applyHumanDrawbackExchange(state, letters);
         if (state.mode === 'inch') return applyHumanInchExchange(state, letters);
+        if (state.mode === 'bs') assertNoPending(state);
         return applyExchange(state, 1, letters);
       });
     } catch (err) {
@@ -520,7 +532,25 @@ export function createGamesRouter(pool, { auth = null, archive = null, slots = n
 
   router.post('/:id/pass', moveLimiter, async (req, res, next) => {
     try {
-      await humanMove(req, res, (state) => applyPass(state, 1));
+      await humanMove(req, res, (state) => {
+        if (state.mode === 'bs') assertNoPending(state);
+        return applyPass(state, 1);
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // BS: accept or challenge Wally's face-down play. If your challenge was
+  // wrong you lose your turn, so Wally plays again straight away.
+  router.post('/:id/decide', moveLimiter, async (req, res, next) => {
+    try {
+      const decision = req.body?.decision;
+      if (!BS_DECISIONS.includes(decision)) throw bad('decision must be accept or challenge');
+      await humanMove(req, res, (state) => {
+        if (state.mode !== 'bs') throw new MoveError('invalid_move', 'Only BS games have face-down plays');
+        return resolveBs(state, 1, decision);
+      });
     } catch (err) {
       next(err);
     }

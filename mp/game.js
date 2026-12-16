@@ -14,11 +14,12 @@ import {
 import { classicDeal } from '../games/daily.js';
 import { isValidWord, SUPPORTED_GAME_LEXICONS } from '../games/dictionary.js';
 import { toClientSnapshot } from '../games/view.js';
+import { createBsState, applyBsPlay, resolveBs, assertNoPending } from '../games/bs.js';
 import { determineWinner } from '../rules/gameEnd.js';
 import { createClock, chargeMove, stopClock, isFlagged, overtimePenalty, clockView, timeLeft } from './clock.js';
 
 export const INVITE_TTL_MS = 30 * 60 * 1000;
-export const MODES = ['classic', 'drawbacks'];
+export const MODES = ['classic', 'drawbacks', 'bs'];
 export const CLOCK_MINUTES = { min: 1, max: 60 };
 export const OVERTIME_CHOICES = [0, 1, 2, 3];
 export const FIRST_PLAYER_CHOICES = ['random', 'creator', 'joiner'];
@@ -56,7 +57,7 @@ export function parseSettings(raw) {
   const overtimeMinutes = Number(s.overtimeMinutes ?? 1);
   const firstPlayer = s.firstPlayer ?? 'random';
   const challenge = s.challenge ?? 'void';
-  if (!MODES.includes(mode)) throw new GameRuleError(400, 'invalid_request', 'mode must be classic or drawbacks');
+  if (!MODES.includes(mode)) throw new GameRuleError(400, 'invalid_request', 'mode must be classic, drawbacks or bs');
   if (!SUPPORTED_GAME_LEXICONS.includes(lexicon)) throw new GameRuleError(400, 'invalid_request', 'unsupported lexicon');
   if (!Number.isInteger(minutes) || minutes < CLOCK_MINUTES.min || minutes > CLOCK_MINUTES.max) {
     throw new GameRuleError(400, 'invalid_request', `minutes must be ${CLOCK_MINUTES.min}-${CLOCK_MINUTES.max}`);
@@ -98,6 +99,7 @@ async function startGame(game, firstPlayer, now) {
     state = applyOpeningDeal(state);
     state = await prepareHumanTurn(state, firstPlayer);
   }
+  if (state.mode === 'bs') state.bs = createBsState(); // BS_PLAN.md step 4
   assertTileConservation(state);
   return {
     ...game,
@@ -204,10 +206,12 @@ export function checkTimeout(game, now) {
   return isFlagged(game.clock, game.state.currentPlayer, game.state.currentPlayer, now) ? endOnTime(game, now) : null;
 }
 
-// One move by `seat`: kind 'play' (tiles) | 'exchange' (letters) | 'pass'.
+// One move by `seat`: kind 'play' (tiles) | 'exchange' (letters) | 'pass',
+// and in BS 'decide' ('accept' | 'challenge' on the other seat's face-down
+// play). A BS play also takes extra.claim.
 // Charges the clock, runs the Drawbacks checks, readies the next player's
 // Drawbacks turn, and ends the game (with penalties) if it's over.
-export async function applyMove(game, seat, kind, payload, now) {
+export async function applyMove(game, seat, kind, payload, now, extra = {}) {
   if (game.status !== 'active') throw new GameRuleError(410, 'game_over', 'The game is over');
   const timedOut = checkTimeout(game, now);
   if (timedOut) return { game: timedOut, timedOut: true };
@@ -215,8 +219,15 @@ export async function applyMove(game, seat, kind, payload, now) {
   if (before.currentPlayer !== seat) throw new MoveError('not_your_turn', 'Not your turn');
   const isValid = (w) => isValidWord(before.lexicon, w);
   const drawbacks = before.mode === 'drawbacks';
+  const bs = before.mode === 'bs';
+  if (kind === 'decide' && !bs) throw new MoveError('invalid_move', 'Only BS games have face-down plays');
+  if (bs && (kind === 'exchange' || kind === 'pass')) assertNoPending(before);
   let after;
-  if (kind === 'play') {
+  if (kind === 'decide') {
+    after = resolveBs(before, seat, payload);
+  } else if (kind === 'play' && bs) {
+    after = applyBsPlay(before, seat, payload, extra.claim, isValid);
+  } else if (kind === 'play') {
     after = drawbacks ? await applyHumanDrawbackPlay(before, payload, isValid, seat) : applyHumanPlay(before, payload, isValid, { player: seat });
   } else if (kind === 'exchange') {
     after = drawbacks ? await applyHumanDrawbackExchange(before, payload, seat) : applyExchange(before, seat, payload);

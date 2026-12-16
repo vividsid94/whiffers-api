@@ -338,3 +338,43 @@ for (const mode of ['classic', 'drawbacks']) {
     } finally { srv.close(); }
   });
 }
+
+test('bs with a friend: face down with a claim, the other seat decides, letters stay hidden', async () => {
+  const srv = await startServer();
+  try {
+    const g = await startGame(srv, { mode: 'bs' }); // creator (seat 1) first
+    const me = (await call(srv.base, 'GET', `/games/${g.id}`, { token: g.tokens[1] })).body.game.state;
+    assert.deepEqual(me.bs, { pending: null, last: null });
+    const tiles = me.myRack.slice(0, 2).map((letter, i) => ({ row: 7, col: 7 + i, letter: letter === '?' ? 'E' : letter, isBlank: letter === '?' }));
+
+    const played = await call(srv.base, 'POST', `/games/${g.id}/play`, { token: g.tokens[1], body: { tiles, claim: 99, clientMoveId: moveId() } });
+    assert.equal(played.status, 200, JSON.stringify(played.body));
+    assert.equal(played.body.game.state.bs.pending.bluff, true);
+    assert.equal(played.body.game.state.currentPlayer, 2);
+
+    // Seat 2 sees squares and the claim, never the letters; can't pass past it.
+    const theirs = (await call(srv.base, 'GET', `/games/${g.id}`, { token: g.tokens[2] })).body.game.state;
+    assert.deepEqual(theirs.bs.pending, { player: 2, squares: tiles.map(({ row, col }) => ({ row, col })), claim: 99 });
+    const pass = await call(srv.base, 'POST', `/games/${g.id}/pass`, { token: g.tokens[2], body: { clientMoveId: moveId() } });
+    assert.equal(pass.status, 422);
+    const own = await call(srv.base, 'POST', `/games/${g.id}/decide`, { token: g.tokens[1], body: { decision: 'accept', clientMoveId: moveId() } });
+    assert.equal(own.status, 409);
+
+    // Seat 2 calls it: caught, 0 points, the tiles go back, seat 2 to play.
+    const called = await call(srv.base, 'POST', `/games/${g.id}/decide`, { token: g.tokens[2], body: { decision: 'challenge', clientMoveId: moveId() } });
+    assert.equal(called.status, 200, JSON.stringify(called.body));
+    const after = called.body.game.state;
+    assert.equal(after.bs.pending, null);
+    assert.equal(after.bs.last.caught, true);
+    assert.equal(after.currentPlayer, 1); // seat 2's own view: "you" to play
+  } finally { srv.close(); }
+});
+
+test('decide is only for BS games', async () => {
+  const srv = await startServer();
+  try {
+    const g = await startGame(srv);
+    const r = await call(srv.base, 'POST', `/games/${g.id}/decide`, { token: g.tokens[1], body: { decision: 'accept', clientMoveId: moveId() } });
+    assert.equal(r.status, 422);
+  } finally { srv.close(); }
+});

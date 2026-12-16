@@ -153,3 +153,57 @@ test('full game vs every level and the daily, through the real routes', { skip: 
     server.close();
   }
 });
+
+// BS (games/bs.js): a face-down play over HTTP. Any letters will do - made-up
+// words are allowed - so this needs no Go (deferBot keeps Wally out of it).
+test('bs: play face down with a claim, then the rules around deciding', async () => {
+  const { base, server } = await startServer();
+  try {
+    // Who opens is random; deal until it's us (Wally opening would need Go).
+    let created;
+    for (let i = 0; i < 40; i++) {
+      created = await call(base, 'POST', '', { body: { mode: 'bs' } });
+      assert.equal(created.status, 201);
+      if (created.body.state.currentPlayer === 1) break;
+    }
+    const { gameId, token, state } = created.body;
+    assert.equal(state.currentPlayer, 1);
+    assert.deepEqual(state.bs, { pending: null, last: null });
+    const tiles = state.myRack.slice(0, 2).map((letter, i) => ({ row: 7, col: 7 + i, letter: letter === '?' ? 'E' : letter, isBlank: letter === '?' }));
+
+    const noClaim = await call(base, 'POST', `/${gameId}/play`, { token, body: { clientMoveId: moveId(), expectedVersion: state.version, tiles, deferBot: true } });
+    assert.equal(noClaim.status, 422);
+
+    const played = await call(base, 'POST', `/${gameId}/play`, { token, body: { clientMoveId: moveId(), expectedVersion: state.version, tiles, claim: 99, deferBot: true } });
+    assert.equal(played.status, 200);
+    const after = played.body.afterHuman;
+    assert.equal(after.bs.pending.player, 1);
+    assert.equal(after.bs.pending.claim, 99);
+    assert.equal(after.bs.pending.bluff, true);
+    assert.equal(after.currentPlayer, 2);
+    assert.ok(after.board[7].every(c => typeof c !== 'string'), 'still face down');
+
+    // It's Wally's decision now, not ours.
+    const decide = await call(base, 'POST', `/${gameId}/decide`, { token, body: { clientMoveId: moveId(), expectedVersion: after.version, decision: 'accept' } });
+    assert.equal(decide.status, 409);
+    const badDecision = await call(base, 'POST', `/${gameId}/decide`, { token, body: { clientMoveId: moveId(), expectedVersion: after.version, decision: 'maybe' } });
+    assert.equal(badDecision.status, 400);
+  } finally {
+    server.close();
+  }
+});
+
+test('bs: the bluffers play BS only; anyone else in BS is Wally', async () => {
+  const { base, server } = await startServer();
+  try {
+    const vera = await call(base, 'POST', '', { body: { mode: 'bs', opponentId: 'vera' } });
+    assert.equal(vera.status, 201);
+    assert.equal(vera.body.state.opponentId, 'vera');
+    const rookie = await call(base, 'POST', '', { body: { mode: 'bs', opponentId: 'beginner' } });
+    assert.equal(rookie.body.state.opponentId, 'wally');
+    const classic = await call(base, 'POST', '', { body: { mode: 'classic', opponentId: 'bea' } });
+    assert.equal(classic.status, 400);
+  } finally {
+    server.close();
+  }
+});
