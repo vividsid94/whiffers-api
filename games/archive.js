@@ -40,10 +40,11 @@ export function createMemoryArchive() {
       records.set(record.id, clone(record));
       return true;
     },
-    async listForUser(userId, { limit = 20, before = null } = {}) {
+    async listForUser(userId, { limit = 20, before = null, offRecord = null } = {}) {
       return [...records.values()]
         .filter(r => r.seats[1]?.userId === userId || r.seats[2]?.userId === userId)
         .filter(r => before == null || r.endedAt < before)
+        .filter(r => offRecord == null || !!r.state.offRecord === offRecord)
         .sort((a, b) => b.endedAt - a.endedAt)
         .slice(0, limit)
         .map(clone);
@@ -59,10 +60,11 @@ export function createMemoryArchive() {
     },
     // Bot profiles: a bot's games, from its side (a bot in both seats
     // counts as seat 1).
-    async listForBot(botId, { limit = 20, before = null } = {}) {
+    async listForBot(botId, { limit = 20, before = null, offRecord = null } = {}) {
       return [...records.values()]
         .filter(r => botSeatOf(r, botId))
         .filter(r => before == null || r.endedAt < before)
+        .filter(r => offRecord == null || !!r.state.offRecord === offRecord)
         .sort((a, b) => b.endedAt - a.endedAt)
         .slice(0, limit)
         .map(clone);
@@ -138,13 +140,15 @@ export function createPgArchive(pool) {
       );
       return rowCount > 0;
     },
-    async listForUser(userId, { limit = 20, before = null } = {}) {
+    // offRecord: true = only off-the-record games, false = none, null = all.
+    async listForUser(userId, { limit = 20, before = null, offRecord = null } = {}) {
       const { rows } = await pool.query(
         `SELECT id, data FROM finished_games
          WHERE (seat1_user_id = $1 OR seat2_user_id = $1)
            AND ($2::bigint IS NULL OR ended_at < to_timestamp($2 / 1000.0))
+           AND ($4::boolean IS NULL OR COALESCE((data->'state'->>'offRecord')::boolean, false) = $4)
          ORDER BY ended_at DESC LIMIT $3`,
-        [userId, before, limit],
+        [userId, before, limit, offRecord],
       );
       return rows.map(fromRow);
     },
@@ -175,13 +179,14 @@ export function createPgArchive(pool) {
     // Bot profiles: a bot's games, newest first, and their stats lines (the
     // seat-1 line when the bot played itself). Lines missing from older
     // games are worked out once and stored, as for players.
-    async listForBot(botId, { limit = 20, before = null } = {}) {
+    async listForBot(botId, { limit = 20, before = null, offRecord = null } = {}) {
       const { rows } = await pool.query(
         `SELECT id, data FROM finished_games
          WHERE (seat1_bot_id = $1 OR seat2_bot_id = $1)
            AND ($2::bigint IS NULL OR ended_at < to_timestamp($2 / 1000.0))
+           AND ($4::boolean IS NULL OR COALESCE((data->'state'->>'offRecord')::boolean, false) = $4)
          ORDER BY ended_at DESC LIMIT $3`,
-        [botId, before, limit],
+        [botId, before, limit, offRecord],
       );
       return rows.map(fromRow);
     },
@@ -266,6 +271,8 @@ export function summaryForSeat(record, me) {
     moves: record.state.history.length,
     bingos: record.state.history.filter(h => h.player === me && h.isBingo).length,
     settings: record.settings ?? null,
+    // Off the record: not in profile stats (profile.js), listed apart.
+    offRecord: !!record.state.offRecord,
   };
 }
 

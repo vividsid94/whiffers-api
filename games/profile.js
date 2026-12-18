@@ -21,7 +21,9 @@ const best = (lines, score) => {
   return top;
 };
 
-export function profileStats(lines, now = Date.now()) {
+export function profileStats(allLines, now = Date.now()) {
+  // Off the record games don't count (games/archive.js).
+  const lines = allLines.filter((g) => !g.offRecord);
   const games = lines.length;
   const overall = lines.reduce(add, tally());
   const scored = lines.filter(countsForAverage);
@@ -82,6 +84,8 @@ export function profileStats(lines, now = Date.now()) {
 
   return {
     games,
+    // Off the record games: in no number here, just counted for their tab.
+    offRecordGames: allLines.length - lines.length,
     ...overall,
     winRate: pct(overall.wins, games),
     avgScore: avg(scored.map((g) => g.you.score)),

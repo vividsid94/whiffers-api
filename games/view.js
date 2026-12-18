@@ -53,6 +53,8 @@ export function toClientSnapshot(gameId, version, state, opts = {}) {
     opponentMood: state.opponentMood,
     // Who used help this game (games/cheese.js).
     cheese: { you: !!state.cheese?.[me], opponent: !!state.cheese?.[opp] },
+    // Off the record (games/archive.js): no stats, no cheese shown.
+    offRecord: !!state.offRecord,
     // A bot game's clock (games/botClock.js); multiplayer sends its own.
     clock: state.clock && !state.multiplayer ? botClockView(state, opts.now ?? Date.now()) : undefined,
   };

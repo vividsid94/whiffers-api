@@ -6,6 +6,10 @@
 //
 // Kept in the engine state as cheese: { [seat]: true }, so it's saved,
 // shown and archived along with everything else.
+//
+// Off the record games (state.offRecord) are still marked - quietly: the
+// browser asks nothing and shows no cheese, but unlocks that need a game
+// without help (auth/unlocks.js) still can't be earned with it.
 
 // The state with `seat` marked as having cheesed. Only while the game is on.
 export function markCheese(state, seat) {

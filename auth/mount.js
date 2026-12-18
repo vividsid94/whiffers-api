@@ -142,6 +142,10 @@ export function mountAuth(app, auth, env = process.env, { archive = null } = {})
     }
   }
 
+  // Game lists: ?offRecord=1 for the "Off the record" tab, otherwise the
+  // games that count (off-the-record ones left out).
+  const offRecordParam = (req) => req.query.offRecord === '1';
+
   const me = express.Router();
   me.use(corsMiddleware);
   me.get('/', optionalUser(auth), (req, res) => res.json({ user: publicUser(req.user) }));
@@ -181,7 +185,7 @@ export function mountAuth(app, auth, env = process.env, { archive = null } = {})
     try {
       const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 20));
       const before = req.query.before != null && /^\d+$/.test(String(req.query.before)) ? Number(req.query.before) : null;
-      const records = await archive.listForUser(req.user.id, { limit, before });
+      const records = await archive.listForUser(req.user.id, { limit, before, offRecord: offRecordParam(req) });
       const games = records.map((r) => summaryFor(r, req.user.id));
       res.json({ games: await withCurrentNames(auth, games), next: games.length === limit ? games[games.length - 1].endedAt : null });
     } catch (err) {
@@ -259,7 +263,7 @@ export function mountAuth(app, auth, env = process.env, { archive = null } = {})
       const id = req.profileUser.id;
       const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 20));
       const before = req.query.before != null && /^\d+$/.test(String(req.query.before)) ? Number(req.query.before) : null;
-      const games = (await archive.listForUser(id, { limit, before })).map((r) => summaryFor(r, id));
+      const games = (await archive.listForUser(id, { limit, before, offRecord: offRecordParam(req) })).map((r) => summaryFor(r, id));
       res.json({ games: await withCurrentNames(auth, games), next: games.length === limit ? games[games.length - 1].endedAt : null });
     } catch (err) {
       console.error('GET /profiles/:username/games failed:', err.message);
@@ -306,7 +310,7 @@ export function mountAuth(app, auth, env = process.env, { archive = null } = {})
     try {
       const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 20));
       const before = req.query.before != null && /^\d+$/.test(String(req.query.before)) ? Number(req.query.before) : null;
-      const games = (await archive.listForBot(req.bot.id, { limit, before })).map((r) => summaryForSeat(r, botSeatOf(r, req.bot.id)));
+      const games = (await archive.listForBot(req.bot.id, { limit, before, offRecord: false })).map((r) => summaryForSeat(r, botSeatOf(r, req.bot.id)));
       res.json({ games: await withCurrentNames(auth, games), next: games.length === limit ? games[games.length - 1].endedAt : null });
     } catch (err) {
       console.error('GET /bots/:botId/games failed:', err.message);

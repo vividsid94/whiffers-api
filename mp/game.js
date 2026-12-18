@@ -65,7 +65,8 @@ export function parseSettings(raw) {
   if (!OVERTIME_CHOICES.includes(overtimeMinutes)) throw new GameRuleError(400, 'invalid_request', 'overtimeMinutes must be 0-3');
   if (!FIRST_PLAYER_CHOICES.includes(firstPlayer)) throw new GameRuleError(400, 'invalid_request', 'firstPlayer must be random, creator or joiner');
   if (!CHALLENGE_MODES.includes(challenge)) throw new GameRuleError(400, 'invalid_request', 'unsupported challenge mode');
-  return { mode, lexicon, minutes, overtimeMinutes, firstPlayer, challenge };
+  // offRecord: kept out of profile stats (games/archive.js); set by whoever invites.
+  return { mode, lexicon, minutes, overtimeMinutes, firstPlayer, challenge, offRecord: s.offRecord === true };
 }
 
 // An invite: seat 1 is the creator; seat 2 fills when someone joins.
@@ -94,6 +95,7 @@ export function createInvite({ settings, creator, now }) {
 async function startGame(game, firstPlayer, now) {
   const deal = classicDeal();
   let state = { ...createState({ mode: game.settings.mode, lexicon: game.settings.lexicon, opponentId: 'human', bag: deal.bag, firstPlayer }), multiplayer: true };
+  if (game.settings.offRecord) state.offRecord = true;
   if (state.mode === 'drawbacks') {
     state.drawbacks = createDrawbackState(); // random for both
     state = applyOpeningDeal(state);

@@ -208,6 +208,7 @@ function friendGameItem(g, userId, now) {
     yourTurn,
     moves: g.state.history?.length ?? 0,
     cheesed: !!g.state.cheese?.[seat],
+    offRecord: !!g.state.offRecord,
     clock: {
       player1Ms: mpTimeLeft(g.clock, seat, g.state.currentPlayer, now),
       initialMs: g.clock.initialMs,
@@ -336,6 +337,7 @@ export function createGamesRouter(pool, { auth = null, archive = null, slots = n
         yourTurn: row.state.currentPlayer === 1,
         moves: row.state.history?.length ?? 0,
         cheesed: !!row.state.cheese?.[1],
+        offRecord: !!row.state.offRecord,
         clock: botClockView(row.state, now),
       }));
       const friends = slots ? (await slots.friendGames(player.userId)).map((g) => friendGameItem(g, player.userId, now)) : [];
@@ -386,6 +388,9 @@ export function createGamesRouter(pool, { auth = null, archive = null, slots = n
       // Your clock, kept here (games/botClock.js). If Wally moves first it
       // starts when his move is saved.
       state.clock = newBotClock(clockSettings, Date.now());
+      // Off the record: kept out of profile stats, and in its own list on
+      // profiles (archive.js). Lookups don't show a cheese - see cheese.js.
+      if (mode !== 'daily' && req.body?.offRecord === true) state.offRecord = true;
       if (mode === 'bs') state.bs = createBsState();
       if (mode === 'drawbacks') {
         state.drawbacks = createDrawbackState(picks);
