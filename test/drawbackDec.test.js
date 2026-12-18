@@ -1,0 +1,71 @@
+// Kevin's December changes (whiffers/DRAWBACKS_DEC_FEEDBACK.md) that can be
+// checked without Go.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { devilTurnsLeft, endPenaltyOf, createDrawbackState } from '../games/drawbacks.js';
+import { createState } from '../games/engine.js';
+import { origPool } from '../rules/staticData.js';
+import { toClientSnapshot } from '../games/view.js';
+
+const turns = (...obeyed) => obeyed.map((o) => ({ player: 1, ...(o ? { obeyedDevil: true } : {}) }));
+
+test('Devil: due every 4th turn; obeying on time starts a fresh 4', () => {
+  assert.equal(devilTurnsLeft([], 1), 3);
+  assert.equal(devilTurnsLeft(turns(false, false, false), 1), 0);
+  assert.equal(devilTurnsLeft(turns(false, false, false, true), 1), 3);
+});
+
+test('Devil: obeying early adds 4 to the count', () => {
+  // Obeyed on turn 2 (2 left then): 2 - 1 + 4 = 5 left. On turn 1: 6.
+  assert.equal(devilTurnsLeft(turns(false, true), 1), 5);
+  assert.equal(devilTurnsLeft(turns(true), 1), 6);
+});
+
+test('Devil: a pass on the due turn keeps it due', () => {
+  assert.equal(devilTurnsLeft(turns(false, false, false, false), 1), 0);
+  // The other player's turns and the step-in opener don't count.
+  assert.equal(devilTurnsLeft([{ player: 2 }, { player: 0, stepIn: true }], 1), 3);
+});
+
+function game(picks) {
+  const state = createState({ mode: 'drawbacks', lexicon: 'NWL23', opponentId: 'wally', firstPlayer: 1, bag: origPool.split('') });
+  return { ...state, drawbacks: createDrawbackState(picks) };
+}
+
+test('Chromophobia: 10 per uncovered bonus square; covering one takes 10 off', () => {
+  const s = game({ player: 68, wally: 1 });
+  const all = endPenaltyOf(s, 1);
+  assert.equal(all % 10, 0);
+  assert.ok(all >= 600);
+  const board = s.board.map(r => [...r]);
+  board[0][0] = 'A'; // a TWS
+  assert.equal(endPenaltyOf({ ...s, board }, 1), all - 10);
+  assert.equal(endPenaltyOf(s, 2), 0);
+});
+
+test('Blast Door: 8 marked squares (never the centre), 50 each until covered', () => {
+  const s = game({ player: 70, wally: 1 });
+  const marked = s.drawbacks.marked[1];
+  assert.equal(marked.length, 8);
+  assert.ok(!marked.some(([r, c]) => r === 7 && c === 7));
+  assert.equal(endPenaltyOf(s, 1), 400);
+  const board = s.board.map(r => [...r]);
+  board[marked[0][0]][marked[0][1]] = 'Z';
+  assert.equal(endPenaltyOf({ ...s, board }, 1), 350);
+  // Only the holder sees them.
+  assert.equal(toClientSnapshot('g', 1, s).drawbacks.marked.length, 8);
+});
+
+test('Divine Gift: your own gifted points stay hidden from you until the end', () => {
+  const s = game({ player: 1, wally: 69 });
+  const history = [{ player: 1, type: 'play', placed: [], words: ['QI'], score: 30, total: 30, giftBonus: 8, giftAfter: 8 }];
+  const st = { ...s, history, scores: { 1: 30, 2: 0 }, drawbacks: { ...s.drawbacks, giftPoints: { 1: 8, 2: 0 } } };
+  const view = toClientSnapshot('g', 1, st);
+  assert.equal(view.scores.player1, 22);
+  assert.equal(view.history[0].score, 22);
+  assert.equal(view.history[0].total, 22);
+  const over = toClientSnapshot('g', 1, { ...st, ended: true, final: { player1Score: 30, player2Score: 0, winner: 'player' } });
+  assert.equal(over.scores.player1, 30);
+  assert.equal(over.history[0].total, 30);
+  assert.deepEqual(over.drawbacks.giftPoints, { mine: 8, theirs: 0 });
+});

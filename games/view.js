@@ -26,6 +26,9 @@ export function toClientSnapshot(gameId, version, state, opts = {}) {
   // opponent's drawback away stays hidden (their board shows the normal
   // score); the real one is revealed at game over.
   const hidden = !reveal ? hiddenPointsOf(state, opp) : 0;
+  // Divine Gift (the opponent's): points you've really scored but don't see
+  // until the end.
+  const gift = !reveal ? (state.drawbacks?.giftPoints?.[me] ?? 0) : 0;
   return {
     gameId,
     version,
@@ -38,7 +41,7 @@ export function toClientSnapshot(gameId, version, state, opts = {}) {
     board: state.board,
     blankTiles: state.blankTiles,
     myRack: state.racks[me],
-    scores: { player1: state.scores[me], player2: state.scores[opp] + hidden },
+    scores: { player1: state.scores[me] - gift, player2: state.scores[opp] + hidden },
     currentPlayer: view(state.currentPlayer),
     botPending: !state.multiplayer && !state.ended && state.currentPlayer === 2,
     scorelessRun: state.scorelessRun,
@@ -99,11 +102,20 @@ function toClientDrawbacks(state, me, revealOpponent) {
   return {
     mine: d.ids[me],
     wally: revealOpponent ? d.ids[opp] : null,
-    zones: d.zones.filter(z => z.holder === me || revealOpponent).map(z => ({ ...z, holder: view(z.holder) })),
+    // Minefield zones are invisible to both players (even the holder) until
+    // the game ends (Kevin, 2026-12-18).
+    zones: revealOpponent ? d.zones.map(z => ({ ...z, holder: view(z.holder) })) : [],
     roll: myTurn ? (d.rolls[turnIndex] ?? null) : null,
     turnInfo: myTurn && turnInfoIsMine && d.turnInfo.turnIndex === turnIndex ? stripSeat(d.turnInfo) : null,
     loss: d.loss ? { ...d.loss, ...(d.loss.player ? { player: view(d.loss.player) } : {}) } : null,
     wallyHiddenPoints: state.ended ? hiddenPointsOf(state, opp) : 0,
+    // Blast Door: your marked squares (both players' once the game ends).
+    marked: d.marked?.[me] ?? [],
+    opponentMarked: revealOpponent ? (d.marked?.[opp] ?? []) : [],
+    // Divine Gift: at game end, the points each side was given.
+    giftPoints: state.ended ? { mine: d.giftPoints?.[me] ?? 0, theirs: d.giftPoints?.[opp] ?? 0 } : null,
+    // Chromophobia / Blast Door: what each side lost at game end.
+    endPenalties: d.endPenalties ? { mine: d.endPenalties[me] ?? 0, theirs: d.endPenalties[opp] ?? 0 } : null,
     changed: d.changed?.[me] ?? [],
     // Regicide / Decay / Goose Egg: what your tiles are worth to you, where
     // that isn't the normal value.
@@ -119,12 +131,21 @@ const stripSeat = ({ player: _seat, ...info }) => info;
 // Until the game ends, the opponent's entries show their normal scores and
 // running totals wherever a score cut is being hidden (hiddenAfter: the
 // points hidden so far, set on each such play).
+// Divine Gift works the other way round: your own entries leave out the
+// gift on your plays (giftBonus) and your running total the gift so far.
 function toClientHistory(state, me, reveal) {
   let hiddenSoFar = 0;
+  let giftSoFar = 0;
   return state.history.map((h) => {
     const isOpp = h.player !== me;
     if (isOpp && h.hiddenAfter != null) hiddenSoFar = h.hiddenAfter;
-    return toClientHistoryEntry(h, state, me, reveal, isOpp ? hiddenSoFar : 0);
+    if (!isOpp && h.giftAfter != null) giftSoFar = h.giftAfter;
+    const entry = toClientHistoryEntry(h, state, me, reveal, isOpp ? hiddenSoFar : 0);
+    if (!reveal && !isOpp && giftSoFar) {
+      entry.score -= h.giftBonus ?? 0;
+      entry.total -= giftSoFar;
+    }
+    return entry;
   });
 }
 

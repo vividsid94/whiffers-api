@@ -33,12 +33,17 @@
 //   regicideBag: [{ holder, letter, fromEnd }]  Regicide tiles exchanged back into
 //                                  the bag (still 0 if their holder draws them again)
 //   valueTurn                      the turn the start-of-turn zeroing last ran on
+//   marked: { [holder]: [[r, c]] } Blast Door's 8 squares (shown to their holder)
+//   giftPoints: { 1, 2 }           Divine Gift: points a player has really scored
+//                                  but doesn't see until the end (the opponent's gift)
+//   endPenalties: { 1, 2 }         Chromophobia / Blast Door: points taken at game end
 // }
 
 import crypto from 'crypto';
 import { buildBoardForRequest, GO_SERVICE_URL } from '../rules/boardRequest.js';
 import { alphabetizeRack, removeTilesByCount } from '../rules/rack.js';
 import { letterScores } from '../rules/scoreFunctions.js';
+import { PREMIUM_GRID } from '../rules/staticData.js';
 import {
   applyBotMove, applyExchange, applyPass, applyHumanPlay, finalizeDrawbackLoss, finalizeNow, MoveError,
 } from './engine.js';
@@ -49,15 +54,18 @@ import {
 export const DRAWBACK_IDS = [
   ...Array.from({ length: 40 }, (_, i) => i + 1),
   43, 45, 46, 47, 49, 58, 61, // batch 1
-  42, 44, 50, 54, 55, 56, 62, 100, 101, 102, // batch 2 (100-102: Peer Pressure variants)
+  42, 44, 50, 54, 55, 56, 62, 100, // batch 2 (100: Peer Pressure, shown as #72; 101/102 retired)
   48, 57, // batch 3
   41, 60, // batch 4
   53, 63, // batch 5
   51, 52, 64, // batch 6
+  // Kevin's December batch: 105 = Bing0 (#0), 103/104 = Budget Shortage
+  // (#101/#102) - see drawbacks.go.
+  65, 66, 67, 68, 69, 70, 71, 103, 104, 105,
 ];
 const QUOTA = 14;
 const SHIFTING_SANDS = 7;
-const SHIFTING_SANDS_SQUARES = 60;
+const SHIFTING_SANDS_SHARE = 0.2; // of the empty squares, rolled each turn
 const MINEFIELD = 38;
 const DROP_ZONE = 44;
 const GHOSTLY_PRESENCE = 55;
@@ -69,16 +77,27 @@ const SHORT_HANDED_RACK = 6;
 const RESTLESSNESS = 60;
 const DEMOTION = 53;
 const UNUSUAL = 63;
-const UNUSUAL_CHANCE = 0.25;
+const UNUSUAL_CHANCE = 1 / 3;
 const REGICIDE = 51;
 const DECAY = 52;
 const GOOSE_EGG = 64;
 const GOOSE_EGGS = 2;
 const VALUED = new Set([REGICIDE, DECAY, GOOSE_EGG]);
+const LETTER_OF_THE_LAW = 67;
+const CHROMOPHOBIA = 68;
+const CHROMOPHOBIA_COST = 10;
+const DIVINE_GIFT = 69;
+const BLAST_DOOR = 70;
+const BLAST_DOOR_SQUARES = 8;
+const BLAST_DOOR_COST = 50;
+const SANDBAG = 71;
+const BUDGET_SHORTAGE = 103;
+const BUDGET_SHORTAGE_REDUX = 104;
+const BING0 = 105;
 // Drawbacks whose score cut would give the drawback away - the holder's
 // board shows normal scores to their opponent until the game ends (Wally in
 // bot games, either player in multiplayer).
-const HIDDEN_SCORE_CUTS = new Set([17, 48, 55, REGICIDE, DECAY, GOOSE_EGG]);
+const HIDDEN_SCORE_CUTS = new Set([17, 48, 55, REGICIDE, DECAY, GOOSE_EGG, SANDBAG, BUDGET_SHORTAGE, BUDGET_SHORTAGE_REDUX, BING0]);
 // Demotion: each letter drops to the next in its chain (the last stays put),
 // a blank drops to S. Same as drawbacks.go demotionChains - keep in step.
 const DEMOTES_TO = { '?': 'S' };
@@ -88,8 +107,8 @@ for (const chain of ['EAIOU', 'ZXJKQ', 'SRNTL', 'HMDCYPBFGWV']) {
 const DEVIL_CYCLE = 4;
 const BONUS_KINDS = ['DLS', 'DWS', 'TLS', 'TWS'];
 // Peer Pressure variants: how many rack tiles get highlighted each turn.
-const PEER_PRESSURE_HIGHLIGHT = { 100: 4, 101: 3, 102: 5 };
-const ROLLED = new Set([QUOTA, SHIFTING_SANDS, DROP_ZONE, FLAVOR_OF_THE_DAY, ...Object.keys(PEER_PRESSURE_HIGHLIGHT).map(Number)]);
+const PEER_PRESSURE_HIGHLIGHT = { 100: 4 };
+const ROLLED = new Set([QUOTA, SHIFTING_SANDS, DROP_ZONE, FLAVOR_OF_THE_DAY, LETTER_OF_THE_LAW, ...Object.keys(PEER_PRESSURE_HIGHLIGHT).map(Number)]);
 
 const GO_TIMEOUT_MS = 15000;
 const STEP_IN_DRAWS = 5;
@@ -126,6 +145,18 @@ function rollZone(holder) {
   return { ...options[randomInt(options.length)], holder };
 }
 
+// Blast Door: n random squares, never the centre (drawbacks_dec.go
+// rollMarkedSquares).
+function rollMarked(n) {
+  const all = [];
+  for (let r = 0; r < 15; r++) for (let c = 0; c < 15; c++) if (r !== 7 || c !== 7) all.push([r, c]);
+  for (let i = all.length - 1; i > 0; i--) {
+    const j = randomInt(i + 1);
+    [all[i], all[j]] = [all[j], all[i]];
+  }
+  return all.slice(0, n);
+}
+
 // picks: { player, wally } - a forced drawback id for either side (the
 // start screen's Testing picker), else random. Both sides draw
 // independently, so they can get the same one.
@@ -135,6 +166,8 @@ export function createDrawbackState(picks = {}) {
   return {
     ids,
     zones: [1, 2].filter(p => ids[p] === MINEFIELD).map(rollZone),
+    marked: Object.fromEntries([1, 2].filter(p => ids[p] === BLAST_DOOR).map(p => [p, rollMarked(BLAST_DOOR_SQUARES)])),
+    giftPoints: { 1: 0, 2: 0 },
     rolls: {},
     loss: null,
     wallyHiddenPoints: 0,
@@ -257,9 +290,10 @@ function withValues(state, p, patch) {
 }
 
 // After every move: the mover's rack values follow their tiles (played ones
-// keep their value on the board, Decay's for everyone; exchanged ones get
-// their normal value back, except Regicide's), Regicide tiles in the bag are
-// followed, and Decay takes a point off every tile its holder kept.
+// keep their value on the board - except Decay's, which go back to normal
+// once played; exchanged ones get their normal value back, except
+// Regicide's), Regicide tiles in the bag are followed, and Decay takes a
+// point off every tile its holder kept, below 0 too.
 export function changeValues(before, after) {
   const entry = after.history[after.history.length - 1];
   if (!entry || entry.stepIn || !['play', 'exchange', 'pass'].includes(entry.type)) return after;
@@ -284,7 +318,11 @@ export function changeValues(before, after) {
   }
 
   const id = after.drawbacks.ids[m];
-  if (VALUED.has(id)) {
+  if (id === REGICIDE || id === GOOSE_EGG) {
+    // Their zeroes last one turn (2026-12-18 rework): at the end of it every
+    // tile is back to normal, played ones included.
+    next = withValues(next, m, { rack: overridesOf([]) });
+  } else if (VALUED.has(id)) {
     const { left: kept, taken } = takeTiles(rackTiles(before.racks[m], valuesOf(after.drawbacks, m).rack), used, entry.type === 'play');
     if (entry.type === 'play') {
       const pending = [...taken];
@@ -292,10 +330,8 @@ export function changeValues(before, after) {
         const i = pending.findIndex(x => x.letter === (t.isBlank ? '?' : t.letter));
         if (i === -1) continue;
         const { letter, value } = pending.splice(i, 1)[0];
-        if (value === normalValue(letter) || t.isBlank) continue;
-        for (const p of id === DECAY ? [1, 2] : [m]) {
-          next = withValues(next, p, { board: { ...valuesOf(next.drawbacks, p).board, [`${t.row},${t.col}`]: value } });
-        }
+        if (value === normalValue(letter) || t.isBlank || id === DECAY) continue;
+        next = withValues(next, m, { board: { ...valuesOf(next.drawbacks, m).board, [`${t.row},${t.col}`]: value } });
       }
     }
     if (entry.type === 'exchange' && id === REGICIDE) {
@@ -307,7 +343,7 @@ export function changeValues(before, after) {
         regicideBag.push({ holder: m, letter: t.letter, fromEnd: pushed - 1 - i });
       }
     }
-    const keptNow = id === DECAY && !after.ended ? kept.map(t => ({ ...t, value: Math.max(0, t.value - 1) })) : kept;
+    const keptNow = id === DECAY && !after.ended ? kept.map(t => ({ ...t, value: t.value - 1 })) : kept;
     const drawn = drawnLetters.map((letter) => {
       const i = zeroDraws.indexOf(letter);
       if (i === -1) return { letter, value: normalValue(letter) };
@@ -320,7 +356,8 @@ export function changeValues(before, after) {
 }
 
 // At the start of a turn: Regicide zeroes the holder's highest-valued tile,
-// Goose Egg 2 more random ones. Runs once per turn.
+// Goose Egg 2 random ones - for that turn only (changeValues puts them back).
+// Runs once per turn.
 export function startTurnValues(state) {
   const d = state.drawbacks;
   const p = state.currentPlayer;
@@ -330,7 +367,10 @@ export function startTurnValues(state) {
   const live = tiles.map((t, i) => i).filter(i => tiles[i].value > 0);
   let zero = [];
   if (id === REGICIDE && live.length) {
-    zero = [live.reduce((best, i) => (tiles[i].value > tiles[best].value ? i : best), live[0])];
+    // The highest-valued tile; a tie is broken at random.
+    const top = Math.max(...live.map(i => tiles[i].value));
+    const tied = live.filter(i => tiles[i].value === top);
+    zero = [tied[randomInt(tied.length)]];
   }
   if (id === GOOSE_EGG) {
     for (let i = live.length - 1; i > 0; i--) {
@@ -386,6 +426,8 @@ function ensureRolls(state) {
   }
   if (id === DROP_ZONE) roll.quadrant = randomInt(4);
   if (id === FLAVOR_OF_THE_DAY) roll.flavor = BONUS_KINDS[randomInt(BONUS_KINDS.length)];
+  // Letter Of The Law: A-Z, each 1 in 26 whatever's left in the bag.
+  if (id === LETTER_OF_THE_LAW) roll.lawLetter = String.fromCharCode(65 + randomInt(26));
   if (PEER_PRESSURE_HIGHLIGHT[id]) {
     // Specific tiles from the rack as it stands at the start of the turn.
     const rack = [...state.racks[state.currentPlayer]];
@@ -396,13 +438,21 @@ function ensureRolls(state) {
     roll.highlighted = rack.slice(0, PEER_PRESSURE_HIGHLIGHT[id]).join('');
   }
   if (id === SHIFTING_SANDS) {
+    // A share of the empty squares, never the center star (drawbacks.go).
     const squares = [];
-    for (let r = 0; r < 15; r++) for (let c = 0; c < 15; c++) if (!(r === 7 && c === 7)) squares.push([r, c]);
+    let empty = 0;
+    for (let r = 0; r < 15; r++) {
+      for (let c = 0; c < 15; c++) {
+        if (isLetter(state.board[r][c])) continue;
+        empty += 1;
+        if (!(r === 7 && c === 7)) squares.push([r, c]);
+      }
+    }
     for (let i = squares.length - 1; i > 0; i--) {
       const j = randomInt(i + 1);
       [squares[i], squares[j]] = [squares[j], squares[i]];
     }
-    roll.blocked = squares.slice(0, SHIFTING_SANDS_SQUARES);
+    roll.blocked = squares.slice(0, Math.round(SHIFTING_SANDS_SHARE * empty));
   }
   return { ...state, drawbacks: { ...state.drawbacks, rolls: { ...state.drawbacks.rolls, [turnIndex]: roll } } };
 }
@@ -444,6 +494,9 @@ function movesRequest(state, player, extra = {}) {
     quadrant: roll.quadrant,
     flavor: roll.flavor,
     highlighted: roll.highlighted,
+    lawLetter: roll.lawLetter,
+    // Divine Gift is the opponent's drawback but changes this player's score.
+    opponentDrawbackId: d.ids[player === 1 ? 2 : 1],
     mustObeyDevil: d.ids[player] === DEVIL && devilTurnsLeft(state.history, player) === 0,
     ...valuesRequest(state, player),
     ...extra,
@@ -451,15 +504,18 @@ function movesRequest(state, player, extra = {}) {
 }
 
 // Devil On Your Shoulder: how many more of the player's turns until the
-// devil must be obeyed - 0 means this one. Counts the player's turns since
-// they last played the devil's move (entries flagged obeyedDevil).
+// devil must be obeyed - 0 means this one. Every turn takes one off; playing
+// the devil's move (entries flagged obeyedDevil) adds DEVIL_CYCLE back, so
+// obeying on the due turn starts a fresh cycle and obeying early banks the
+// turns that were left (Kevin, 2026-12-18). A pass on the due turn doesn't
+// obey, so it stays due. Same count as simulate.go's devilLeft.
 export function devilTurnsLeft(history, player) {
-  let since = 0;
+  let left = DEVIL_CYCLE - 1;
   for (const h of history) {
     if (h.player !== player || h.stepIn) continue;
-    since = h.obeyedDevil ? 0 : since + 1;
+    left = Math.max(0, left - 1 + (h.obeyedDevil ? DEVIL_CYCLE : 0));
   }
-  return Math.max(0, DEVIL_CYCLE - 1 - since);
+  return left;
 }
 
 // A play's new tiles as a comparable key (Devil: did they play its move?).
@@ -469,6 +525,25 @@ const placedKey = (tiles) => tiles.filter(t => t.isNew !== false)
 // The history fields every drawback play carries, from Go's judged move.
 function playExtra(move) {
   return { simTiles: move.tiles, direction: move.direction, wordStarts: move.wordStarts ?? [], fullScore: move.fullScore };
+}
+
+// Divine Gift (the opponent's): the play really scores giftBonus more, kept
+// from the player until the game ends - added to the score here, and noted
+// on the history entry (giftBonus, giftAfter: the player's gift so far) and
+// in giftPoints for view.js to take back off.
+function withGift(scored, move) {
+  if (!move.giftBonus || scored.extra.ghosted) return scored;
+  return { score: scored.score + move.giftBonus, extra: { ...scored.extra, giftBonus: move.giftBonus } };
+}
+
+function noteGift(next, player) {
+  const last = next.history[next.history.length - 1];
+  if (!last?.giftBonus) return next;
+  const giftPoints = { 1: 0, 2: 0, ...next.drawbacks.giftPoints };
+  giftPoints[player] += last.giftBonus;
+  const history = [...next.history];
+  history[history.length - 1] = { ...last, giftAfter: giftPoints[player] };
+  return { ...next, history, drawbacks: { ...next.drawbacks, giftPoints } };
 }
 
 // Ghostly Presence: once a play is chosen, a chance it scores 0 - rolled
@@ -502,9 +577,6 @@ export async function prepareHumanTurn(state, player = 1) {
           turnIndex: next.history.length,
           playableCount: info.playableCount,
           canExchange: info.canExchange,
-          // Climbing the Ranks: tiles this turn really calls for (the rank,
-          // or fewer when no play that size fits) - the panel shows the drop.
-          ...(info.climbTiles ? { climbTiles: info.climbTiles } : {}),
           forced: info.forced ?? null,
           opened: info.opened ?? [],
           ...(next.drawbacks.ids[player] === RESTLESSNESS && info.timers ? { timers: info.timers } : {}),
@@ -532,9 +604,9 @@ export async function applyHumanDrawbackPlay(state, tiles, isValidWord, player =
   if (!judged.proposedAllowed || !judged.proposed) {
     throw new MoveError('invalid_move', judged.proposedReason || "Your drawback doesn't allow that move");
   }
-  const scored = ghostly(ready, player, judged.proposed);
+  const scored = withGift(ghostly(ready, player, judged.proposed), judged.proposed);
   if (judged.devil && placedKey(judged.devil.tiles) === placedKey(judged.proposed.tiles)) scored.extra.obeyedDevil = true;
-  const next = applyHumanPlay(ready, tiles, isValidWord, { ...scored, player });
+  const next = noteGift(applyHumanPlay(ready, tiles, isValidWord, { ...scored, player }), player);
   // Only multiplayer hides a person's score cut (from the other person).
   return ready.multiplayer ? hideScoreCut(next, player, judged.proposed, scored) : next;
 }
@@ -569,17 +641,18 @@ export async function runDrawbackBotTurn(state) {
   const ready = ensureRolls(state);
   const d = ready.drawbacks;
   const data = await postGo('/drawback-moves', movesRequest(ready, 2, {
-    forBot: true, limit: 5, zones: d.zones.filter(z => z.holder === 2),
+    // No zones: Minefield is invisible to its holder too, Wally included.
+    forBot: true, limit: 5,
   }));
   for (const move of data.moves ?? []) {
     try {
       if (move.isExchange) return applyExchange(ready, 2, move.exchangeTiles.split(''));
-      const scored = ghostly(ready, 2, move);
+      const scored = withGift(ghostly(ready, 2, move), move);
       if (data.devil && placedKey(data.devil.tiles) === placedKey(move.tiles)) scored.extra.obeyedDevil = true;
       // A drawback that cuts his score (Nerf War, Can I Buy a Vowel, Ghostly
       // Presence) would give it away, so his board shows the normal score
       // until the game ends.
-      return hideScoreCut(applyBotMove(ready, move, scored), 2, move, scored);
+      return hideScoreCut(noteGift(applyBotMove(ready, move, scored), 2), 2, move, scored);
     } catch (err) {
       if (!(err instanceof MoveError)) throw err;
       console.error('Drawback bot candidate rejected by engine:', err.reason);
@@ -640,8 +713,40 @@ export async function afterDrawbackMove(before, after) {
     }
   }
 
+  if (next.ended && !next.drawbacks.endPenalties && next.endReason !== 'drawbackLoss' && next.endReason !== 'resigned') {
+    next = applyEndPenalties(next);
+  }
   if (next.stepInPending && !next.ended) next = await stepIn(next);
   return startTurnValues(next);
+}
+
+// Chromophobia / Blast Door: what the holder loses once the game is over -
+// per bonus square (Chromophobia) or marked square (Blast Door) still
+// uncovered, whoever could have covered it. Same as drawbacks_dec.go
+// endPenalty.
+export function endPenaltyOf(state, player) {
+  const id = state.drawbacks.ids[player];
+  const empty = (r, c) => !isLetter(state.board[r][c]);
+  if (id === CHROMOPHOBIA) {
+    let n = 0;
+    for (let r = 0; r < 15; r++) for (let c = 0; c < 15; c++) if (empty(r, c) && PREMIUM_GRID[r][c] > 0) n++;
+    return n * CHROMOPHOBIA_COST;
+  }
+  if (id === BLAST_DOOR) {
+    return (state.drawbacks.marked?.[player] ?? []).filter(([r, c]) => empty(r, c)).length * BLAST_DOOR_COST;
+  }
+  return 0;
+}
+
+function applyEndPenalties(state) {
+  const endPenalties = { 1: endPenaltyOf(state, 1), 2: endPenaltyOf(state, 2) };
+  const next = { ...state, drawbacks: { ...state.drawbacks, endPenalties } };
+  if (!endPenalties[1] && !endPenalties[2]) return next;
+  const scores = { 1: state.scores[1] - endPenalties[1], 2: state.scores[2] - endPenalties[2] };
+  const player1Score = state.final.player1Score - endPenalties[1];
+  const player2Score = state.final.player2Score - endPenalties[2];
+  const winner = player1Score === player2Score ? 'draw' : player1Score > player2Score ? 'player' : 'bot';
+  return { ...next, scores, final: { ...state.final, player1Score, player2Score, winner } };
 }
 
 // Wally steps in: neither drawback could open, and six scoreless turns
