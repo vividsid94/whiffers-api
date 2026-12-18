@@ -24,7 +24,7 @@ import { finishTimedOutGames, playOverdueBotTurns } from './games/abandoned.js';
 import { preloadDictionaries } from './games/dictionary.js';
 import { createAuth } from './auth/auth.js';
 import { mountAuth, isAuthPath, ensureAuthSchema } from './auth/mount.js';
-import { createDefsRouter, createPgDefs, ensureDefsSchema } from './defs/defs.js';
+import { createDefsRouter, createPgDefs, ensureDefsSchema, loadDefsIfStale } from './defs/defs.js';
 
 const PORT = process.env.PORT || 4000;
 const DATABASE_URL = process.env.DATABASE_URL;
@@ -1102,6 +1102,11 @@ runAbandonedSweep();
 setInterval(runAbandonedSweep, 60 * 1000).unref();
 try { await ensureMultiplayerSchema(pool); await multiplayer.resumeTimers(); } catch (err) { console.error('Multiplayer setup failed:', err.message); }
 try { await ensureArchiveSchema(pool); } catch (err) { console.error('Saved-games setup failed:', err.message); }
-try { await ensureDefsSchema(pool); } catch (err) { console.error('Definitions setup failed:', err.message); }
+try {
+  await ensureDefsSchema(pool);
+  // Fills the table from defs/data on first boot (or after a DEFS_VERSION
+  // bump) without holding up the server.
+  loadDefsIfStale(pool).catch((err) => console.error('Definitions load failed:', err.message));
+} catch (err) { console.error('Definitions setup failed:', err.message); }
 const server = app.listen(PORT, () => console.log(`cross-tables-api listening on :${PORT}`));
 multiplayer.attachSockets(server);
