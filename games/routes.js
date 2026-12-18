@@ -44,6 +44,7 @@ import { parseClockSettings, newBotClock, isOutOfTime, settleClock, endOnTime, b
 import { getRequestUser, publicUser } from '../auth/mount.js';
 import { isAuthOrigin } from '../auth/auth.js';
 import { OPPONENTS, DEFAULT_OPPONENT_ID } from '../rules/opponents.js';
+import { nextSeries } from './series.js';
 import {
   createDrawbackState, applyOpeningDeal, prepareHumanTurn, applyHumanDrawbackPlay, applyHumanDrawbackExchange,
   afterDrawbackMove, DrawbacksUnavailableError, DRAWBACK_IDS,
@@ -114,8 +115,7 @@ function parseMoveMeta(body) {
 // not yours are deliberately the same 404. The token comes in the
 // X-Game-Token header or, for "simple" requests, as body.token.
 // signedIn: () => Promise<{ userId } | null>.
-async function loadOwnedGame(pool, req, signedIn) {
-  const { id } = req.params;
+async function loadOwnedGame(pool, req, signedIn, id = req.params.id) {
   const notFound = () => new HttpError(404, { error: 'game_not_found' });
   if (!UUID_RE.test(id)) throw notFound();
   const row = await loadGame(pool, id);
@@ -130,6 +130,20 @@ async function loadOwnedGame(pool, req, signedIn) {
     if (player && player.userId === row.user_id) return row;
   }
   throw notFound();
+}
+
+// A rematch's settings, from the finished game.
+function rematchSettings(prev) {
+  const clock = prev.clock;
+  return {
+    mode: prev.mode,
+    lexicon: prev.lexicon,
+    opponentId: prev.opponentId,
+    minutes: clock ? Math.round(clock.initialMs / 60000) : undefined,
+    overtimeMinutes: clock ? Math.round(clock.overtimeMs / 60000) : undefined,
+    offRecord: !!prev.offRecord,
+    drawbackIds: undefined,
+  };
 }
 
 // How many games a signed-in player may have going at once, bot and friend
@@ -349,6 +363,17 @@ export function createGamesRouter(pool, { auth = null, archive = null, slots = n
 
   router.post('/', createLimiter, async (req, res, next) => {
     try {
+      // A rematch (rematchOf: a finished game of yours, opened by its token
+      // or your sign-in): same mode, opponent, dictionary, clock and Off the
+      // record as that game, whatever the body says, and the series carries
+      // on (games/series.js). Never the Daily.
+      let prev = null;
+      if (req.body?.rematchOf != null) {
+        prev = await loadOwnedGame(pool, req, () => signedInPlayer(req), String(req.body.rematchOf));
+        if (!prev.state.ended) throw new HttpError(409, { error: 'not_ended' });
+        if (prev.state.mode === 'daily') throw bad('the Daily has no rematch');
+        req.body = { ...req.body, ...rematchSettings(prev.state) };
+      }
       const { mode, lexicon = 'NWL23', opponentId = DEFAULT_OPPONENT_ID, dailyDate } = req.body ?? {};
       if (!MODES.includes(mode)) throw bad('mode must be classic, daily, drawbacks, inch or bs');
       if (!SUPPORTED_GAME_LEXICONS.includes(lexicon)) throw bad('unsupported lexicon');
@@ -391,6 +416,7 @@ export function createGamesRouter(pool, { auth = null, archive = null, slots = n
       // Off the record: kept out of profile stats, and in its own list on
       // profiles (archive.js). Lookups don't show a cheese - see cheese.js.
       if (mode !== 'daily' && req.body?.offRecord === true) state.offRecord = true;
+      if (prev) state.series = nextSeries(prev.id, prev.state);
       if (mode === 'bs') state.bs = createBsState();
       if (mode === 'drawbacks') {
         state.drawbacks = createDrawbackState(picks);

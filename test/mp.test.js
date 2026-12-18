@@ -240,6 +240,10 @@ test('rematch: both ask, same players, the other one goes first', async () => {
     assert.equal(a.body.game.status, 'active');
     assert.equal(a.body.game.previousGameId, g.id);
     assert.equal(a.body.game.state.currentPlayer, 2); // seat 2's turn
+    // The series: seat 1 resigned the first game, so it's 0-1 from their side.
+    assert.deepEqual(a.body.game.state.series, { id: g.id, game: 2, you: 0, them: 1, draws: 0 });
+    const b = await call(srv.base, 'GET', `/games/${newId}`, { token: g.tokens[2] });
+    assert.deepEqual(b.body.game.state.series, { id: g.id, game: 2, you: 1, them: 0, draws: 0 });
     // Asking again just points at the same rematch.
     const again = await call(srv.base, 'POST', `/games/${g.id}/rematch`, { token: g.tokens[1] });
     assert.equal(again.body.rematchGameId, newId);

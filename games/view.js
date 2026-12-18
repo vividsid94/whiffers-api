@@ -13,6 +13,7 @@
 
 import { alphabetizeRack } from '../rules/rack.js';
 import { botClockView } from './botClock.js';
+import { seriesView } from './series.js';
 
 // opts.seat: whose side to show (1 or 2). opts.now: when, for a bot game's
 // clock (default: now).
@@ -55,6 +56,8 @@ export function toClientSnapshot(gameId, version, state, opts = {}) {
     cheese: { you: !!state.cheese?.[me], opponent: !!state.cheese?.[opp] },
     // Off the record (games/archive.js): no stats, no cheese shown.
     offRecord: !!state.offRecord,
+    // A rematch: the series so far, this game included once it's over.
+    series: seriesView(state, me),
     // A bot game's clock (games/botClock.js); multiplayer sends its own.
     clock: state.clock && !state.multiplayer ? botClockView(state, opts.now ?? Date.now()) : undefined,
   };

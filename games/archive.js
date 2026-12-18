@@ -268,6 +268,10 @@ export function summaryForSeat(record, me) {
     you: { score: scores[me], cheese: !!record.state.cheese?.[me] },
     them: { score: scores[opp], cheese: !!record.state.cheese?.[opp] },
     result: winnerSeat == null ? 'draw' : winnerSeat === me ? 'win' : 'loss',
+    // Rematches share the first game's id here (games/series.js); the
+    // first game itself has none - its own id is the series id.
+    series: record.state.series?.id ?? null,
+    seriesGame: record.state.series?.game ?? null,
     moves: record.state.history.length,
     bingos: record.state.history.filter(h => h.player === me && h.isBingo).length,
     settings: record.settings ?? null,

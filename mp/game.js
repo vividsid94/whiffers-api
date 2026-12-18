@@ -16,6 +16,7 @@ import { isValidWord, SUPPORTED_GAME_LEXICONS } from '../games/dictionary.js';
 import { toClientSnapshot } from '../games/view.js';
 import { createBsState, applyBsPlay, resolveBs, assertNoPending } from '../games/bs.js';
 import { determineWinner } from '../rules/gameEnd.js';
+import { nextSeries } from '../games/series.js';
 import { createClock, chargeMove, stopClock, isFlagged, overtimePenalty, clockView, timeLeft } from './clock.js';
 
 export const INVITE_TTL_MS = 30 * 60 * 1000;
@@ -96,6 +97,7 @@ async function startGame(game, firstPlayer, now) {
   const deal = classicDeal();
   let state = { ...createState({ mode: game.settings.mode, lexicon: game.settings.lexicon, opponentId: 'human', bag: deal.bag, firstPlayer }), multiplayer: true };
   if (game.settings.offRecord) state.offRecord = true;
+  if (game.series) state.series = game.series;
   if (state.mode === 'drawbacks') {
     state.drawbacks = createDrawbackState(); // random for both
     state = applyOpeningDeal(state);
@@ -260,6 +262,7 @@ export async function requestRematch(game, seat, now) {
     id: crypto.randomUUID(), code: null, status: 'waiting', version: 0, settings: game.settings,
     seats: game.seats, state: null, clock: null, rematch: { 1: false, 2: false, gameId: null }, lastMoves: {},
     previousGameId: game.id, createdAt: now, updatedAt: now, expiresAt: null,
+    series: nextSeries(game.id, game.state),
   };
   const rematch = await startGame(base, other(game.state.firstPlayer), now);
   return { game: { ...game, rematch: { ...wants, gameId: rematch.id } }, rematch };
