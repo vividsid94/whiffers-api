@@ -1,5 +1,5 @@
 // Daily allowances for the Whiffers+ features (PAYMENTS_PLAN.md): how many
-// times each account has used a counted feature today (UTC), kept in
+// times each account has used a counted feature today (US Eastern: the day turns over at midnight New York time), kept in
 // Postgres so every server agrees. engine/routes.js takes one use before
 // relaying and gives it back if the move generator fails.
 //
@@ -7,7 +7,10 @@
 // giveBack(userId, feature)    -> undo one take (a failed call).
 // used(userId)                 -> { feature: count } for today.
 
-export const today = (now = Date.now()) => new Date(now).toISOString().slice(0, 10);
+// en-CA formats as YYYY-MM-DD. America/New_York follows daylight saving, so
+// it's always local midnight there (EST in winter, EDT in summer).
+const EASTERN_DAY = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' });
+export const today = (now = Date.now()) => EASTERN_DAY.format(new Date(now));
 
 export async function ensureUsageSchema(pool) {
   await pool.query(`
