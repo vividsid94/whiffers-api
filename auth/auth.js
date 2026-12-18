@@ -73,6 +73,10 @@ export function createAuth({ database, env = process.env }) {
       additionalFields: {
         // 'player' or 'tester'. Never settable from the browser.
         role: { type: 'string', defaultValue: 'player', input: false },
+        // Whiffers+ (auth/plan.js): 'free' or 'plus', and when plus runs out
+        // (null = no end date). Never settable from the browser.
+        plan: { type: 'string', defaultValue: 'free', input: false },
+        planUntil: { type: 'date', required: false, input: false },
       },
     },
 

@@ -109,4 +109,6 @@ export const publicIdentity = (identity) => ({
   frame: identity?.frame ?? null,
   crown: identity?.crown === true,
   shimmer: identity?.shimmer === true,
+  // Whiffers+ (auth/plan.js): the badge by their name.
+  plus: identity?.plus === true,
 });

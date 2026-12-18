@@ -33,7 +33,7 @@ import { runBotTurn, summarizeBotMove, BotUnavailableError } from './bot.js';
 import { botReply } from './botReply.js';
 import { applyHumanInchPlay, applyHumanInchExchange } from './inch.js';
 import { createBsState, applyBsPlay, resolveBs, assertNoPending, BS_DECISIONS } from './bs.js';
-import { MAX_ACTIVE_GAMES, TOO_MANY_GAMES } from './slots.js';
+import { MAX_ACTIVE_GAMES, maxGamesFor, tooManyGames } from './slots.js';
 import { timeLeft as mpTimeLeft } from '../mp/clock.js';
 import { classicDeal, dailyDeal, isDailyAvailable, isPlayableDailyDate } from './daily.js';
 import { isValidWord, SUPPORTED_GAME_LEXICONS } from './dictionary.js';
@@ -260,7 +260,7 @@ export function createGamesRouter(pool, { auth = null, archive = null, slots = n
     try {
       const user = await getRequestUser(auth, req);
       if (!user) return null;
-      return { userId: user.id, userName: publicUser(user).username || user.name || 'Player' };
+      return { userId: user.id, userName: publicUser(user).username || user.name || 'Player', maxGames: maxGamesFor(user) };
     } catch {
       return null;
     }
@@ -355,7 +355,7 @@ export function createGamesRouter(pool, { auth = null, archive = null, slots = n
         clock: botClockView(row.state, now),
       }));
       const friends = slots ? (await slots.friendGames(player.userId)).map((g) => friendGameItem(g, player.userId, now)) : [];
-      res.json({ games: [...bots, ...friends], max: MAX_ACTIVE_GAMES });
+      res.json({ games: [...bots, ...friends], max: player.maxGames });
     } catch (err) {
       next(err);
     }
@@ -400,13 +400,13 @@ export function createGamesRouter(pool, { auth = null, archive = null, slots = n
       const clockSettings = parseClockSettings(req.body);
       if (!clockSettings) throw bad('minutes must be 1-60 and overtimeMinutes 0-3');
 
-      // Signed in: at most MAX_ACTIVE_GAMES going at once, friend games
+      // Signed in: at most 3 (Whiffers+: 10) going at once, friend games
       // included (the Daily doesn't count). Guests can't come back to a
       // game, so no cap.
       const player = await signedInPlayer(req);
       if (player && mode !== 'daily') {
         const going = (await activeGamesFor(player.userId)).length + (slots ? (await slots.friendGames(player.userId)).length : 0);
-        if (going >= MAX_ACTIVE_GAMES) throw new HttpError(409, TOO_MANY_GAMES);
+        if (going >= player.maxGames) throw new HttpError(409, tooManyGames(player.maxGames));
       }
 
       let state = createState({ mode, lexicon, opponentId: opponent, dailyDate: date, ...deal });

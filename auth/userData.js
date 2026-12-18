@@ -17,6 +17,7 @@
 //             its own routes, never by a device's saved-progress sync
 
 import { cleanLook, identityFrom } from './looks.js';
+import { hasPlus } from './plan.js';
 
 export const userDataPlugin = () => ({
   id: 'whiffers-user-data',
@@ -158,10 +159,16 @@ export async function readUserData(auth, userId) {
   return { data: cleanData(data), updatedAt: row.updatedAt };
 }
 
-// Someone's avatar and title (auth/looks.js), for what others see.
+// Someone's avatar and title (auth/looks.js), for what others see - and
+// whether they have Whiffers+ (the badge by their name; auth/plan.js).
 export async function readIdentity(auth, userId) {
   if (!auth || !userId) return null;
-  return identityFrom((await readUserData(auth, userId)).data);
+  const ctx = await auth.$context;
+  const [{ data }, user] = await Promise.all([
+    readUserData(auth, userId),
+    ctx.adapter.findOne({ model: 'user', where: [{ field: 'id', value: userId }] }),
+  ]);
+  return { ...identityFrom(data), plus: hasPlus(user) };
 }
 
 // Direct-challenge settings (mp/challenges.js).

@@ -1,4 +1,4 @@
-// Your 3 game slots (signed in): games against a bot AND friend games count
+// Your game slots (signed in; 3, or 10 with Whiffers+): games against a bot AND friend games count
 // together. A friend game counts from the moment you create its invite (an
 // open invite holds a slot until it's joined, cancelled or expires - so a
 // friend joining later can never push you to 4). Guests have no slots: they
@@ -10,17 +10,33 @@
 
 import { findActiveGamesForUser } from './repo.js';
 import { isOutOfTime } from './botClock.js';
+import { hasPlus } from '../auth/plan.js';
 
 export const MAX_ACTIVE_GAMES = 3;
+export const MAX_ACTIVE_GAMES_PLUS = 10;
 
-export const TOO_MANY_GAMES = {
+// How many games someone may have going (a Better Auth user, or null).
+export const maxGamesFor = (user) => (hasPlus(user) ? MAX_ACTIVE_GAMES_PLUS : MAX_ACTIVE_GAMES);
+
+export const tooManyGames = (max = MAX_ACTIVE_GAMES) => ({
   error: 'too_many_games',
-  reason: `You already have ${MAX_ACTIVE_GAMES} games going. Finish one before starting another.`,
-};
+  reason: `You already have ${max} games going. Finish one before starting another.`,
+});
+export const TOO_MANY_GAMES = tooManyGames();
 
 // gamesPool: the bot games' database. mpStore: multiplayer's store (with
 // listForUser). Either may be missing (a test with only one side).
-export function createSlots({ gamesPool = null, mpStore = null, now = Date.now } = {}) {
+// auth: Better Auth, to look up someone's plan (none: everyone gets 3).
+export function createSlots({ gamesPool = null, mpStore = null, auth = null, now = Date.now } = {}) {
+  async function maxFor(userId) {
+    if (!auth || !userId) return MAX_ACTIVE_GAMES;
+    try {
+      const ctx = await auth.$context;
+      return maxGamesFor(await ctx.adapter.findOne({ model: 'user', where: [{ field: 'id', value: userId }] }));
+    } catch {
+      return MAX_ACTIVE_GAMES;
+    }
+  }
   // Bot games still going (out of time = over, even before the sweep saves it).
   async function botGames(userId) {
     if (!gamesPool) return [];
@@ -38,6 +54,10 @@ export function createSlots({ gamesPool = null, mpStore = null, now = Date.now }
     const [b, f] = await Promise.all([botGames(userId), friendGames(userId)]);
     return b.length + f.length;
   }
-  const isFull = async (userId) => !!userId && (await used(userId)) >= MAX_ACTIVE_GAMES;
-  return { botGames, friendGames, used, isFull, max: MAX_ACTIVE_GAMES };
+  const isFull = async (userId) => {
+    if (!userId) return false;
+    const [n, max] = await Promise.all([used(userId), maxFor(userId)]);
+    return n >= max;
+  };
+  return { botGames, friendGames, used, isFull, maxFor, max: MAX_ACTIVE_GAMES };
 }

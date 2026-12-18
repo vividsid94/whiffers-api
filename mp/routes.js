@@ -55,7 +55,7 @@ import { saveFinished, GUEST_NAME } from '../games/archive.js';
 import { markCheese } from '../games/cheese.js';
 import { readSocial, writeSocial, readIdentity, CHALLENGES_FROM, REQUESTS_FROM } from '../auth/userData.js';
 import { friendshipOf, friendshipsFor, relation, requestFriend, acceptFriend, declineFriend, removeFriendship } from '../auth/friends.js';
-import { TOO_MANY_GAMES } from '../games/slots.js';
+import { tooManyGames } from '../games/slots.js';
 import { createChallengeBook, challengeView, opponentsOf, peopleFor, visibleStatus, mayChallenge } from './challenges.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -103,13 +103,13 @@ function moveIdOf(body) {
  */
 // rateLimits: false turns the per-address limits off (tests that play whole
 // games quickly from one address).
-// slots: games/slots.js - friend games share the 3-game cap with bot games
+// slots: games/slots.js - friend games share the game cap (3, or 10 with Whiffers+) with bot games
 // (an open invite holds a slot too). Guests have no cap.
 export function createMultiplayer({ store, auth, isAllowedOrigin, archive = null, now = Date.now, rateLimits = true, slots = null }) {
   const router = express.Router();
   const isFull = async (userId) => !!(slots && userId) && slots.isFull(userId);
-  const assertRoom = async (userId) => { if (await isFull(userId)) throw new HttpError(409, TOO_MANY_GAMES); };
-  const theyAreFull = () => new HttpError(409, { error: 'opponent_full', reason: 'They already have 3 games going' });
+  const assertRoom = async (userId) => { if (await isFull(userId)) throw new HttpError(409, tooManyGames(slots.maxFor ? await slots.maxFor(userId) : undefined)); };
+  const theyAreFull = () => new HttpError(409, { error: 'opponent_full', reason: 'They already have as many games going as they can' });
   const hub = createHub({ store, auth, isAllowedOrigin, now, onStatusChange: (userId) => tellPeopleOf(userId) });
   // Someone came online or went offline (or hid themselves): everyone whose
   // people list has them - friends and people they've played - is told to

@@ -17,6 +17,7 @@ import { WINNY } from '../film/run.js';
 import { profileStats } from '../games/profile.js';
 import { friendshipsFor } from './friends.js';
 import { unlocksFromLines } from './unlocks.js';
+import { planOf, hasPlus } from './plan.js';
 
 // Paths that need credentialed CORS instead of the app's open CORS.
 export const isAuthPath = (path) => path.startsWith('/api/auth') || path === '/me' || path.startsWith('/me/');
@@ -69,6 +70,7 @@ export function publicUser(user) {
       ? (user.displayUsername?.toLowerCase() === user.username ? user.displayUsername : user.username)
       : null,
     role: user.role || 'player',
+    plan: planOf(user),
     needsUsername: !user.username,
   };
 }
@@ -250,7 +252,7 @@ export function mountAuth(app, auth, env = process.env, { archive = null } = {})
         best: hwr?.best ?? 0,
         exhibits: Object.entries(hwr?.exhibits ?? {}).map(([id, e]) => ({ id, at: e.at })).sort((a, b) => b.at.localeCompare(a.at)),
       };
-      res.json({ profile: { username: publicUser(user).username, joinedAt: joined, ...identityFrom(saved) }, stats: await withCurrentNames(auth, profileStats(lines)), museum, puzzles, unlocks });
+      res.json({ profile: { username: publicUser(user).username, joinedAt: joined, ...identityFrom(saved), plus: hasPlus(user) }, stats: await withCurrentNames(auth, profileStats(lines)), museum, puzzles, unlocks });
     } catch (err) {
       console.error('GET /profiles/:username failed:', err.message);
       res.status(500).json({ error: 'Could not load that profile' });
