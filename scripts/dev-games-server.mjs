@@ -48,6 +48,10 @@ const { createEngineRouter } = await import('../engine/routes.js');
 app.use('/engine', createEngineRouter({ auth }));
 const { createFilmRouter } = await import('../film/routes.js');
 app.use('/film', createFilmRouter({ auth, archive }));
+// Word Lookup definitions straight from defs/data's JSON files (no Postgres).
+const { createDefsRouter, createFileDefs } = await import('../defs/defs.js');
+const defsDir = fileURLToPath(new URL('../defs/data', import.meta.url));
+app.use('/defs', (await import('cors')).default(), createDefsRouter({ lookup: createFileDefs(defsDir) }));
 // Games end when your clock runs out (games/botClock.js), as on the real server.
 const { finishTimedOutGames, playOverdueBotTurns } = await import('../games/abandoned.js');
 setInterval(() => {

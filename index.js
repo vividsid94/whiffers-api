@@ -24,6 +24,7 @@ import { finishTimedOutGames, playOverdueBotTurns } from './games/abandoned.js';
 import { preloadDictionaries } from './games/dictionary.js';
 import { createAuth } from './auth/auth.js';
 import { mountAuth, isAuthPath, ensureAuthSchema } from './auth/mount.js';
+import { createDefsRouter, createPgDefs, ensureDefsSchema } from './defs/defs.js';
 
 const PORT = process.env.PORT || 4000;
 const DATABASE_URL = process.env.DATABASE_URL;
@@ -191,6 +192,8 @@ if (process.env.RAILWAY_ENVIRONMENT_NAME !== 'production') {
 // Multiplayer (mp/, MULTIPLAYER_PLAN.md): its own CORS and body parsing.
 const multiplayer = createMultiplayer({ store: mpStore, auth, isAllowedOrigin, archive, slots });
 app.use('/mp', multiplayer.router);
+// Word Lookup definitions, a page at a time (defs/defs.js).
+app.use('/defs', createDefsRouter({ lookup: createPgDefs(pool) }));
 // Any finished game by id, for the Viewer (games/replays.js).
 app.get('/replays/:id', replayRoute({
   getArchived: (id) => archive.getById(id),
@@ -1099,5 +1102,6 @@ runAbandonedSweep();
 setInterval(runAbandonedSweep, 60 * 1000).unref();
 try { await ensureMultiplayerSchema(pool); await multiplayer.resumeTimers(); } catch (err) { console.error('Multiplayer setup failed:', err.message); }
 try { await ensureArchiveSchema(pool); } catch (err) { console.error('Saved-games setup failed:', err.message); }
+try { await ensureDefsSchema(pool); } catch (err) { console.error('Definitions setup failed:', err.message); }
 const server = app.listen(PORT, () => console.log(`cross-tables-api listening on :${PORT}`));
 multiplayer.attachSockets(server);
