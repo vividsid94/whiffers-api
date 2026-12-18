@@ -37,7 +37,10 @@ export function computeInchRank(candidates, played) {
   return candidates.filter((c) => c.totalValue > played.totalValue + EQUITY_TIE_EPSILON).length + 1;
 }
 
-const placedSignature = (tiles) => tiles.map((t) => `${t.row},${t.col},${String(t.letter).toUpperCase()}`).sort().join('|');
+// A blank played as E is a different play from a real E on the same square
+// (it keeps a different rack, so Go ranks it differently): the '?' keeps
+// them apart. Same idea as the frontend's placedTilesSignature withBlanks.
+const placedSignature = (tiles) => tiles.map((t) => `${t.row},${t.col},${String(t.letter).toUpperCase()}${t.isBlank ? '?' : ''}`).sort().join('|');
 const lettersSignature = (letters) => letters.map((l) => String(l).toUpperCase()).sort().join('');
 
 // Go's top 40 for `player`'s rack in this position, best first.
@@ -47,7 +50,7 @@ async function candidatesFor(state, player) {
 }
 
 // The rank and score of a play (tiles placed) or exchange (letters).
-function rankPlay(candidates, tiles) {
+export function rankPlay(candidates, tiles) {
   const sig = placedSignature(tiles);
   const played = candidates.find((c) => !c.isExchange && placedSignature((c.tiles || []).filter((t) => t.isNew)) === sig);
   return computeInchRank(candidates, played);
