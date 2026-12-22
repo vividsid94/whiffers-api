@@ -71,6 +71,7 @@ export function unlocksFromLines(lines, { hwr = null, puzzles = null, friendsSin
     const win = l.result === 'win';
     const margin = (l.you?.score ?? 0) - (l.them?.score ?? 0);
     const cheese = !!l.you?.cheese;
+    const helped = cheese || !!l.coached; // a Coach game isn't cheese, but it is help
     for (const f of l.feats ?? []) earn(f, at);
 
     if (win) earn('first-whiff', at);
@@ -78,7 +79,7 @@ export function unlocksFromLines(lines, { hwr = null, puzzles = null, friendsSin
       beaten.add(bot);
       if (LADDER.every((b) => beaten.has(b))) earn('climbing-the-ladder', at);
     }
-    if (win && bot === 'wally' && !cheese) earn('wally-slayer', at);
+    if (win && bot === 'wally' && !helped) earn('wally-slayer', at);
     // Beat a bot once: its portrait as an avatar (auth/looks.js).
     if (win && bot === 'beginner') earn('beat-rookie', at);
     if (win && bot === 'intermediate') earn('beat-pro', at);

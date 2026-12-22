@@ -14,6 +14,7 @@
 import { alphabetizeRack } from '../rules/rack.js';
 import { botClockView } from './botClock.js';
 import { seriesView } from './series.js';
+import { coachView } from './coach.js';
 
 // opts.seat: whose side to show (1 or 2). opts.now: when, for a bot game's
 // clock (default: now).
@@ -59,6 +60,8 @@ export function toClientSnapshot(gameId, version, state, opts = {}) {
     cheese: { you: !!state.cheese?.[me], opponent: !!state.cheese?.[opp] },
     // Off the record (games/archive.js): no stats, no cheese shown.
     offRecord: !!state.offRecord,
+    // Coach (games/coach.js): your hints if a move was handed back.
+    coach: coachView(state),
     // A rematch: the series so far, this game included once it's over.
     series: seriesView(state, me),
     // A bot game's clock (games/botClock.js); multiplayer sends its own.
@@ -171,6 +174,7 @@ function toClientHistoryEntry(h, state, me, reveal, hiddenSoFar = 0) {
   if (!isOpp || reveal) {
     if (h.rack !== undefined) entry.rack = h.rack;
     if (h.exchanged) entry.exchanged = h.exchanged;
+    if (h.coach) entry.coach = h.coach; // Coach: how he graded it, and the best move
   }
   if (h.type === 'exchange') entry.exchangedCount = h.exchanged.length;
   // BS: the claim and how it was decided. Everything here was flipped face

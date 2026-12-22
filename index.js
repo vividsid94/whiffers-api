@@ -178,10 +178,11 @@ app.post('/registry', adminLimiter);
 // One 3-game cap for bot and friend games together (games/slots.js).
 const mpStore = createPgStore(pool);
 const slots = createSlots({ gamesPool: pool, mpStore, auth });
-app.use('/games', createGamesRouter(pool, { auth, archive, slots }));
-// The move generator's expensive calls, gated by sign-in (engine/).
 // Daily Whiffers+ allowances counted in Postgres (engine/usage.js).
-app.use('/engine', createEngineRouter({ auth, usage: createPgUsage(pool) }));
+const usage = createPgUsage(pool);
+app.use('/games', createGamesRouter(pool, { auth, archive, slots, usage }));
+// The move generator's expensive calls, gated by sign-in (engine/).
+app.use('/engine', createEngineRouter({ auth, usage }));
 // Film Room: two bots play, a signed-in player watches (film/). User testing
 // only since 2026-12-12: off in Railway's production environment (Railway
 // sets RAILWAY_ENVIRONMENT_NAME itself), on in staging and locally - same as

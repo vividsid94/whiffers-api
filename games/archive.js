@@ -277,6 +277,8 @@ export function summaryForSeat(record, me) {
     settings: record.settings ?? null,
     // Off the record: not in profile stats (profile.js), listed apart.
     offRecord: !!record.state.offRecord,
+    // Wally coached you through it (games/coach.js). Counts in every stat.
+    coached: !!record.state.coach?.on,
   };
 }
 

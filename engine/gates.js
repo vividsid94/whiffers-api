@@ -53,6 +53,9 @@ export const DAILY = {
   askWilma: { call: 'champ-moves', free: 5, plus: 200 },
   endgamePuzzles: { call: 'endgame-run', free: 5, plus: null },
   sandbox: { call: 'simulate-series', free: 5, plus: 50 },
+  // Coach games (games/coach.js): counted when the game starts, by the games
+  // routes rather than an engine call.
+  coach: { call: null, free: 1, plus: 25 },
 };
 
 // Games per Sandbox run.

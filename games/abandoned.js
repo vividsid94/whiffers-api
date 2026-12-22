@@ -10,6 +10,7 @@ import { saveGame, findClockedGames, findOverdueBotTurns } from './repo.js';
 import { isOutOfTime, endOnTime, settleClock } from './botClock.js';
 import { botReply } from './botReply.js';
 import { saveFinished } from './archive.js';
+import { isCoachThinking } from './coach.js';
 import { OPPONENTS } from '../rules/opponents.js';
 
 // A just-finished bot game with a signed-in player, saved to their account.
@@ -38,7 +39,7 @@ export function archiveBotGame(archive, row, state) {
 export async function finishTimedOutGames(pool, archive, now = Date.now()) {
   let finished = 0;
   for (const row of await findClockedGames(pool)) {
-    if (!isOutOfTime(row.state, now)) continue;
+    if (isCoachThinking(row.id) || !isOutOfTime(row.state, now)) continue;
     const ended = endOnTime(row.state, now);
     // Compare-and-swap: a move landing at the same moment wins.
     if ((await saveGame(pool, row.id, row.version, ended)) === null) continue;
