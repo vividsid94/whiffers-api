@@ -132,8 +132,12 @@ const EDGE_ROWS = { 0: 'along the top row', 14: 'along the bottom row' };
 const EDGE_COLS = { 0: 'down the left edge', 14: 'down the right edge' };
 const column = (c) => String.fromCharCode(65 + c);
 
-// Three hints towards `best`, vague first. yours: the move handed back.
-export function hintsFor(best, yours) {
+// Your leave has to be at least this much worse (in points) to be blamed.
+const LEAVE_MATTERS = 4;
+
+// Three hints towards `best`, vague first. yours: the move handed back;
+// leaveLost: how much better the best move's leave is than yours.
+export function hintsFor(best, yours, leaveLost = 0) {
   if (best.type === 'pass') return ['Sometimes the best play is no play.'];
   if (best.type === 'exchange') {
     const keep = [...(best.keep ?? '')].map((l) => (l === '?' ? 'the blank' : l));
@@ -147,12 +151,14 @@ export function hintsFor(best, yours) {
   const placed = best.tiles.filter((t) => t.isNew);
   const first = best.tiles[0];
   const same = yours?.tiles && moveLetters(yours.tiles) === moveLetters(placed);
-  const vague = best.isBingo ? "There's a bingo in this rack."
+  const more = yours?.score != null ? best.score - yours.score : 0;
+  const vague = best.isBingo ? (yours?.tiles?.length === 7 ? "There's a better bingo." : "There's a bingo in this rack.")
     : !yours ? `There's ${best.score} points here.`
     : !yours.tiles ? "There's a good play on the board."
     : same ? 'Right tiles, wrong place.'
-    : yours.score != null && best.score >= yours.score + 8 ? `There's more than ${yours.score} here.`
-    : 'Think about what you keep.';
+    : leaveLost >= LEAVE_MATTERS && leaveLost > more ? 'Think about what you keep.'
+    : more >= 8 ? `There's more than ${yours.score} here.`
+    : `The best play uses ${placed.length} tile${placed.length === 1 ? '' : 's'}.`;
   const where = down
     ? `Look ${EDGE_COLS[first.col] ?? `down column ${column(first.col)}`}.`
     : `Look ${EDGE_ROWS[first.row] ?? `along row ${first.row + 1}`}.`;
@@ -173,11 +179,14 @@ export async function askForHints(state) {
 
 // The move handed back: the position is untouched, one take-back is used.
 export function handBack(state, move, coach) {
+  // Equity is points + leave, so what the points don't explain is the leave.
+  // (Nothing's kept for later in an endgame.)
+  const leaveLost = coach.endgame ? 0 : coach.equityLost - ((coach.best.score ?? 0) - (move.score ?? 0));
   return {
     ...state,
     coach: {
       ...state.coach,
-      retry: { turn: state.history.length, key: moveKey(move), hints: hintsFor(coach.best, move), coach },
+      retry: { turn: state.history.length, key: moveKey(move), hints: hintsFor(coach.best, move, leaveLost), coach },
     },
   };
 }

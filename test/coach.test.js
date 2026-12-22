@@ -244,5 +244,12 @@ test('hints', () => {
     ["There's a bingo in this rack.", 'Look along the bottom row.', 'It starts at 15A, with an A.']);
   assert.deepEqual(hintsFor(best(move('QUA', { col: 3, down: true, score: 30 })), { tiles: move('AQU').tiles, score: 14 }),
     ['Right tiles, wrong place.', 'Look down column D.', 'It starts at D8, with a Q.']);
+  assert.equal(hintsFor(best(move('RETINAS', { score: 90 }), { isBingo: true }), { tiles: move('NASTIER').tiles, score: 66 })[0], "There's a better bingo.");
+  // The leave is only blamed when it's what cost you.
+  const first = (score, leaveLost) => hintsFor(best(move('QUA', { score: 24 })), { tiles: move('DOG').tiles, score }, leaveLost)[0];
+  assert.equal(first(20, 9), 'Think about what you keep.');
+  assert.equal(first(20, 1), 'The best play uses 3 tiles.');
+  assert.equal(first(20, -6), 'The best play uses 3 tiles.');
+  assert.equal(first(12, 5), "There's more than 12 here.");
   assert.deepEqual(hintsFor({ type: 'exchange', keep: '?S' }, null), ['Is any of this worth playing?', 'Trade some tiles in.', 'Keep the blank, S.']);
 });
