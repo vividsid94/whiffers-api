@@ -24,6 +24,12 @@ const GRADE_LIMITS = [['best', 2], ['small', 5], ['medium', 10]];
 // The most each bot's level lets through before a move is handed back.
 // Kevin's: 5 around 1800. The gentler ones are ours.
 const TAKE_BACK_OVER = { beginner: 20, intermediate: 12, diana: 8, allstar: 6, wally: 5, winny: 5 };
+// Well behind, every move loses nearly every game, so win chance can't tell a
+// good move from a bad one. There, points count too: this many are worth one
+// point of win chance, about what they are early in a level game. They count
+// in full when the best move wins 10% or less, and not at all from 25%.
+const POINTS_PER_WIN = 2;
+const behindWeight = (win) => Math.max(0, Math.min(1, (0.25 - win) / 0.15));
 // Never handed back within this many points (score + leave) of the best.
 const CLOSE_ENOUGH = 3;
 
@@ -72,13 +78,17 @@ const round = (v, places = 1) => Math.round(v * 10 ** places) / 10 ** places;
 export function toGrade(g, words = []) {
   const lost = round(100 * g.lost);
   const isBest = g.lost <= 0 && !(g.endgame && g.pointsLost > 0);
-  let grade = GRADE_LIMITS.find(([, max]) => lost <= max)?.[0] ?? 'large';
+  // How much worse yours is by static score + leave, and by the playouts.
+  const gap = g.topStatic.equity - g.played.equity;
+  const behindBy = g.spreadLost ?? gap;
+  const byPoints = g.endgame || isBest ? 0 : round((behindWeight(g.best.win) * behindBy) / POINTS_PER_WIN);
+  const cost = Math.max(0, lost, byPoints);
+  let grade = GRADE_LIMITS.find(([, max]) => cost <= max)?.[0] ?? 'large';
   if (g.endgame) {
     // The result's the same: how many points it cost.
     if (lost <= 0) grade = g.pointsLost <= 3 ? 'best' : g.pointsLost <= 12 ? 'small' : 'medium';
-  } else if (grade === 'best' && (g.best.win > 0.97 || g.best.win < 0.03)) {
-    // Won or lost already, so nothing moves the win chance. A big miss still counts.
-    const gap = g.topStatic.equity - g.played.equity;
+  } else if (grade === 'best' && g.best.win > 0.97) {
+    // Won already, so nothing moves the win chance. A big miss still counts.
     if (gap >= 40) grade = 'medium';
     else if (gap >= 20) grade = 'small';
   }
@@ -97,6 +107,8 @@ export function toGrade(g, words = []) {
     isBest,
     wowFor,
     lost: Math.max(0, lost),
+    cost, // what the grade and the take-back go by
+    points: byPoints > lost ? Math.round(behindBy) : null, // set when points decided it
     win: round(100 * g.played.win),
     endgame: !!g.endgame,
     pointsLost: g.endgame ? g.pointsLost : null,
@@ -124,7 +136,7 @@ function compactMove({ move }) {
 // Is this too weak to let through for the bot you picked?
 export function shouldTakeBack(coach, opponentId) {
   if (!coach || coach.isBest) return false;
-  if (coach.lost <= (TAKE_BACK_OVER[opponentId] ?? 5)) return false;
+  if ((coach.cost ?? coach.lost) <= (TAKE_BACK_OVER[opponentId] ?? 5)) return false;
   return coach.endgame || Math.abs(coach.equityLost) > CLOSE_ENOUGH;
 }
 

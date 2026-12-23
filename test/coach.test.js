@@ -231,6 +231,17 @@ test('grades', () => {
   assert.equal(grade({ best: side(0.6, 30), played: side(0.6, 30), topStatic: side(0.6, 30) }, ['QUA']), 'best');
   // Already won: the win chance can't move, a missed bingo still counts.
   assert.equal(grade({ lost: 0.004, best: side(0.99, 70), topStatic: side(0.99, 70), played: side(0.986, 20) }), 'medium');
+  // Far behind: win chance barely moves, so points decide it.
+  const behind = (win, spreadLost, lost = 0.014) => ({ lost, spreadLost, best: side(win, 40), topStatic: side(win, 40), played: side(win - lost, 10) });
+  assert.equal(grade(behind(0.027, 30)), 'large');
+  assert.equal(grade(behind(0.047, 30, 0.023)), 'large');
+  assert.equal(grade(behind(0.03, 8)), 'small');
+  assert.equal(grade(behind(0.03, 3)), 'best');
+  assert.equal(grade(behind(0.5, 30)), 'best');
+  const re = toGrade({ ...graded(0)(), ...behind(0.027, 30) });
+  assert.equal(re.points, 30);
+  assert.equal(shouldTakeBack(re, 'wally'), true);
+  assert.equal(shouldTakeBack(re, 'beginner'), false);
   // Endgames: a changed result is large; otherwise by points.
   assert.equal(grade({ endgame: true, lost: 1, pointsLost: 6 }), 'large');
   assert.equal(grade({ endgame: true, lost: 0, pointsLost: 8 }), 'small');
