@@ -55,7 +55,7 @@ export const DAILY = {
   sandbox: { call: 'simulate-series', free: 5, plus: 50 },
   // Coach games (games/coach.js): counted when the game starts, by the games
   // routes rather than an engine call.
-  coach: { call: null, free: 1, plus: 25 },
+  coach: { call: null, free: 1, plus: 100 },
 };
 
 // Games per Sandbox run.
