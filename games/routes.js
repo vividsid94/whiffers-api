@@ -365,14 +365,15 @@ export function createGamesRouter(pool, { auth = null, archive = null, slots = n
         clock: botClockView(row.state, now),
       }));
       const friends = slots ? (await slots.friendGames(player.userId)).map((g) => friendGameItem(g, player.userId, now)) : [];
-      const coachToday = (await usage.used(player.userId).catch(() => ({}))).coach ?? 0;
-      res.json({ games: [...bots, ...friends], max: player.maxGames, coachToday });
+      const { coach: coachToday = 0, coachCsw: coachCswToday = 0 } = await usage.used(player.userId).catch(() => ({}));
+      res.json({ games: [...bots, ...friends], max: player.maxGames, coachToday, coachCswToday, plus: hasPlus(player.user) });
     } catch (err) {
       next(err);
     }
   });
 
   router.post('/', createLimiter, async (req, res, next) => {
+    let coachCount = 'coach';
     let coachTaken = null; // whose Coach game to give back if this fails
     try {
       // A rematch (rematchOf: a finished game of yours, opened by its token
@@ -427,8 +428,12 @@ export function createGamesRouter(pool, { auth = null, archive = null, slots = n
       if (coached && mode !== 'classic') throw bad('Coach is for Classic games');
       if (coached && !player) throw new HttpError(401, { error: 'sign_in_required' });
       if (coached) {
-        const limit = DAILY.coach[tierFor(player.user, { lexicon })];
-        if ((await usage.take(player.userId, 'coach', limit)) != null) coachTaken = player.userId;
+        const tier = tierFor(player.user, { lexicon });
+        const limit = DAILY.coach[tier];
+        // Whiffers+ on CSW gets the free allowance, counted apart so the
+        // day's NWL games don't use it up.
+        if (tier === 'free' && hasPlus(player.user)) coachCount = 'coachCsw';
+        if ((await usage.take(player.userId, coachCount, limit)) != null) coachTaken = player.userId;
         else if (prev) coached = false;
         else {
           const upgrade = !hasPlus(player.user);
@@ -465,7 +470,7 @@ export function createGamesRouter(pool, { auth = null, archive = null, slots = n
       startBotEarly(id, 0, state);
       res.status(201).json({ gameId: id, token, state: toClientSnapshot(id, 0, state) });
     } catch (err) {
-      if (coachTaken) await usage.giveBack(coachTaken, 'coach').catch(() => {});
+      if (coachTaken) await usage.giveBack(coachTaken, coachCount).catch(() => {});
       next(err);
     }
   });

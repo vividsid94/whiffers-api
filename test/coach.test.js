@@ -192,7 +192,9 @@ test('one free game a day, Classic only, signed in; a rematch goes on without hi
     const re = await srv.post('', { rematchOf: g.gameId, token: g.token }, 'free');
     assert.equal(re.status, 201);
     assert.equal(re.body.state.coach, undefined);
-    // Whiffers+: only the free allowance on CSW.
+    // Whiffers+: only the free allowance on CSW, whatever you played on NWL.
+    assert.equal((await srv.post('', { mode: 'classic', coach: true })).status, 201);
+    assert.equal((await srv.mine('plus')).plus, true);
     assert.equal((await srv.post('', { mode: 'classic', coach: true, lexicon: 'CSW24' })).status, 201);
     assert.equal((await srv.post('', { mode: 'classic', coach: true, lexicon: 'CSW24' })).status, 429);
     assert.equal((await srv.post('', { mode: 'classic', coach: true })).status, 201);
