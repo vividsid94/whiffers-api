@@ -60,7 +60,7 @@ export function toClientSnapshot(gameId, version, state, opts = {}) {
     cheese: { you: !!state.cheese?.[me], opponent: !!state.cheese?.[opp] },
     // Off the record (games/archive.js): no stats, no cheese shown.
     offRecord: !!state.offRecord,
-    // Coach (games/coach.js): your hints if a move was handed back.
+    // Coach (games/coach.js): your mulligans, and what he said if he stopped you.
     coach: coachView(state),
     // A rematch: the series so far, this game included once it's over.
     series: seriesView(state, me),
@@ -171,10 +171,11 @@ function toClientHistoryEntry(h, state, me, reveal, hiddenSoFar = 0) {
   if (h.stepIn) entry.stepIn = true;
   if (h.ghosted) entry.ghosted = true; // Ghostly Presence turned this play's score to 0
   if (h.inchRank !== undefined) entry.inchRank = h.inchRank; // Inch: the move's rank (null = past 40th)
+  // Coach: what he made of your move, and the better one. Only once it's over.
+  if (h.coach && reveal) entry.coach = h.coach;
   if (!isOpp || reveal) {
     if (h.rack !== undefined) entry.rack = h.rack;
     if (h.exchanged) entry.exchanged = h.exchanged;
-    if (h.coach) entry.coach = h.coach; // Coach: how he graded it, and the best move
   }
   if (h.type === 'exchange') entry.exchangedCount = h.exchanged.length;
   // BS: the claim and how it was decided. Everything here was flipped face

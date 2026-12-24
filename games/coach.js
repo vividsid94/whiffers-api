@@ -1,41 +1,56 @@
-// Coach (whiffers/COACH_PLAN.md): a Classic game against a bot with Wally
-// beside you. When you submit a move the move generator grades it (Go
+// Coach (whiffers/COACH_PLAN.md, "Mulligans"): a Classic game against a bot
+// with Wally watching. Your move is checked before the bot replies (Go
 // /coach-grade: win chance lost against the best move, or the endgame solver
-// once the bag is empty) before it's final. A move that's too weak for the
-// level you picked is handed back once a turn, with hints; anything else
-// stands, and its grade is stored with it in the game's history.
+// once the bag is empty). If it's a mistake for the bot you picked he stops
+// you: use one of your mulligans to take it back, with a hint, or let it
+// stand. What the better move was only comes out once the game is over.
+// Everything he says is in coachTalk.js.
 //
-// Your clock stops while he thinks: you're charged up to when the move
-// arrived (routes.js humanMove). Nothing about that wait is saved, so a
-// closed tab or a restart can't leave the clock stopped. If the grade can't
-// be had (generator down or busy), the move simply stands without one.
+// Your clock stops while he checks: you're charged up to when the move
+// arrived (routes.js humanMove), and it starts again once he's spoken.
+// Nothing about that wait is saved, so a closed tab or a restart can't leave
+// the clock stopped. If the check can't be had (generator down or busy), the
+// move simply stands.
 //
-// state.coach = { on: true, retry: null | { turn, key, hints, coach } }
-//   retry: the move handed back this turn (turn = history length).
-//   retry.coach: its grade, kept on the server until the move is final.
+// With no mulligans left there's nothing to offer, so the bot answers at once
+// and the check runs behind the game (gradeLater), for the recap.
+//
+// state.coach = { on: true, mulligans, turn, stop, tries }
+//   turn: the turn (history length) stop and tries belong to.
+//   stop: { key, move, verdict, line } - the move he stopped, until you decide.
+//   tries: the verdicts on moves you took back this turn, in order.
+// history[i].coach = { win, mistake, ...verdict, tries } - server only until
+// the game ends (view.js).
 
 import { postGo, goRequest } from './go.js';
+import { reasonFor, stopLine, hintsFor, endLine, recapLine } from './coachTalk.js';
 
 // Longer than Go's own queue wait plus its time cap (coach_grade.go).
 const GRADE_TIMEOUT_MS = 20_000;
 
-// Win chance lost (in points of 100) up to which a move is...
-const GRADE_LIMITS = [['best', 2], ['small', 5], ['medium', 10]];
-// The most each bot's level lets through before a move is handed back.
+// Mulligans a game. A guess: see how often people run out.
+export const MULLIGANS = 3;
+// The win chance (points of 100) each bot lets you lose before he stops you.
 // Kevin's: 5 around 1800. The gentler ones are ours.
-const TAKE_BACK_OVER = { beginner: 20, intermediate: 12, diana: 8, allstar: 6, wally: 5, winny: 5 };
+const MISTAKE_OVER = { beginner: 20, intermediate: 12, diana: 8, allstar: 6, wally: 5, winny: 5 };
+const mistakeOver = (opponentId) => MISTAKE_OVER[opponentId] ?? 5;
 // Well behind, every move loses nearly every game, so win chance can't tell a
 // good move from a bad one. There, points count too: this many are worth one
 // point of win chance, about what they are early in a level game. They count
 // in full when the best move wins 10% or less, and not at all from 25%.
 const POINTS_PER_WIN = 2;
 const behindWeight = (win) => Math.max(0, Math.min(1, (0.25 - win) / 0.15));
-// Never handed back within this many points (score + leave) of the best.
+// Never a mistake within this many points (score + leave) of the best.
 const CLOSE_ENOUGH = 3;
 
-export const newCoach = () => ({ on: true, retry: null });
+export const newCoach = () => ({ on: true, mulligans: MULLIGANS, turn: null, stop: null, tries: [] });
 
-// Games whose move is being graded right now: their clock is stopped, so
+const mulligansLeft = (coach) => coach.mulligans ?? MULLIGANS;
+const thisTurn = (state) => (state.coach?.turn === state.history.length ? state.coach : { stop: null, tries: [] });
+// The move he stopped this turn, waiting on you, or null.
+export const stopOf = (state) => thisTurn(state).stop ?? null;
+
+// Games whose move is being checked right now: their clock is stopped, so
 // they don't run out of time meanwhile (abandoned.js, routes.js).
 const thinking = new Set();
 export const isCoachThinking = (gameId) => thinking.has(gameId);
@@ -44,13 +59,12 @@ export const moveKey = (move) => (move.tiles
   ? move.tiles.map((t) => `${t.row},${t.col}${t.letter}${t.isBlank ? '?' : ''}`).sort().join(' ')
   : move.exchange ? `x${[...move.exchange].sort().join('')}` : 'pass');
 
-// The same move sent twice (a lost connection) shares one grade.
+// The same move sent twice (a lost connection) shares one check.
 const inFlight = new Map();
 
-// The grade for `move` ({ tiles } | { exchange: letters } | {} for a pass)
-// in the position before it, or null if it can't be had. words: what the
-// move made, if it was a play.
-export async function gradeMove(gameId, state, move, words = []) {
+// The verdict on `move` ({ tiles } | { exchange: letters } | {} for a pass)
+// in the position before it, or null if it can't be had.
+export async function gradeMove(gameId, state, move, { stopsClock = true } = {}) {
   const key = `${gameId}:${state.history.length}:${moveKey(move)}`;
   let grading = inFlight.get(key);
   if (!grading) {
@@ -61,12 +75,13 @@ export async function gradeMove(gameId, state, move, words = []) {
       myScore: state.scores[1],
       opponentScore: state.scores[2],
       played: { tiles: move.tiles, exchange: move.exchange?.join('') },
-    }, { timeoutMs: GRADE_TIMEOUT_MS }).finally(() => { inFlight.delete(key); thinking.delete(gameId); });
+      stopBelow: mistakeOver(state.opponentId) / 100,
+    }, { timeoutMs: GRADE_TIMEOUT_MS }).finally(() => { inFlight.delete(key); if (stopsClock) thinking.delete(gameId); });
     inFlight.set(key, grading);
-    thinking.add(gameId);
+    if (stopsClock) thinking.add(gameId);
   }
   try {
-    return toGrade(await grading, words);
+    return toVerdict(await grading, state.opponentId);
   } catch (err) {
     console.error(`Game ${gameId}: no coach grade -`, err.message);
     return null;
@@ -75,149 +90,135 @@ export async function gradeMove(gameId, state, move, words = []) {
 
 const round = (v, places = 1) => Math.round(v * 10 ** places) / 10 ** places;
 
-export function toGrade(g, words = []) {
-  const lost = round(100 * g.lost);
-  const isBest = g.lost <= 0 && !(g.endgame && g.pointsLost > 0);
-  // How much worse yours is by static score + leave, and by the playouts.
-  const gap = g.topStatic.equity - g.played.equity;
-  const behindBy = g.spreadLost ?? gap;
-  const byPoints = g.endgame || isBest ? 0 : round((behindWeight(g.best.win) * behindBy) / POINTS_PER_WIN);
-  const cost = Math.max(0, lost, byPoints);
-  let grade = GRADE_LIMITS.find(([, max]) => cost <= max)?.[0] ?? 'large';
-  if (g.endgame) {
-    // The result's the same: how many points it cost.
-    if (lost <= 0) grade = g.pointsLost <= 3 ? 'best' : g.pointsLost <= 12 ? 'small' : 'medium';
-  } else if (grade === 'best' && g.best.win > 0.97) {
-    // Won already, so nothing moves the win chance. A big miss still counts.
-    if (gap >= 40) grade = 'medium';
-    else if (gap >= 20) grade = 'small';
-  }
-  // Mind-blowing (Kevin's): the best move, and hard to see.
-  let wowFor = null;
-  if (isBest && grade === 'best' && !g.endgame) {
-    // Scored less than the obvious play, but really does win more.
-    const winsMore = round(100 * (g.played.win - g.topStatic.win)) >= 2;
-    if (winsMore && g.topStatic.equity - g.played.equity >= 5) wowFor = 'quiet';
-    else if (Math.max(0, ...words.map((w) => w.length)) >= 9) wowFor = 'word';
-    else if (words.length >= 6) wowFor = 'overlaps';
-    if (wowFor) grade = 'wow';
-  }
+// { win, mistake }, and for a mistake also { lost, yours, best, reason, end }.
+export function toVerdict(g, opponentId) {
+  const win = round(100 * g.played.win);
+  const lost = Math.max(0, round(100 * g.lost));
+  // How much worse yours is by the playouts, or by static score + leave.
+  const behindBy = g.spreadLost ?? g.topStatic.equity - g.played.equity;
+  const byPoints = g.endgame ? 0 : (behindWeight(g.best.win) * behindBy) / POINTS_PER_WIN;
+  const close = !g.endgame && Math.abs(g.best.equity - g.played.equity) <= CLOSE_ENOUGH;
+  if (g.early || g.lost <= 0 || close || Math.max(lost, byPoints) <= mistakeOver(opponentId)) return { win, mistake: false };
+  const [yours, best] = [compactMove(g.played), compactMove(g.best)];
+  const reason = reasonFor({ yours, best, why: g.why ?? null, endgame: g.endgame });
+  return { win, mistake: true, lost: Math.max(lost, round(byPoints)), yours, best, reason, end: endLine({ yours, best, reason, lost }) };
+}
+
+export function compactMove({ move }) {
+  const tiles = (move.tiles ?? []).map((t) => ({ row: t.row, col: t.col, letter: t.letter.toUpperCase(), isNew: !!t.isNew, isBlank: !!t.isBlank }));
+  const leave = move.leave ?? '';
+  if (move.isExchange) return { type: 'exchange', letters: tiles.map((t) => t.letter).join(''), leave, score: 0 };
+  const placed = tiles.filter((t) => t.isNew).length;
+  if (!placed) return { type: 'pass', leave, score: 0 };
+  return { type: 'play', word: tiles.map((t) => t.letter).join(''), score: move.score, leave, isBingo: placed === 7, tiles };
+}
+
+// What to do with this move: { stop: state } if he stops you, or { verdict }
+// (null if there's none) if it stands. verdict 'later' means it's still to
+// come: call gradeLater once the move is saved.
+export async function checkMove(gameId, state, move) {
+  const { stop, tries } = thisTurn(state);
+  const key = moveKey(move);
+  // Letting it stand, or playing one you took back: that's your decision.
+  const known = stop?.key === key ? stop.verdict : tries.find((t) => t.key === key)?.verdict;
+  if (known) return { verdict: known };
+  if (!mulligansLeft(state.coach)) return { verdict: 'later' };
+  const verdict = await gradeMove(gameId, state, move);
+  if (!verdict?.mistake) return { verdict };
+  const turn = state.history.length;
   return {
-    grade,
-    isBest,
-    wowFor,
-    lost: Math.max(0, lost),
-    cost, // what the grade and the take-back go by
-    points: byPoints > lost ? Math.round(behindBy) : null, // set when points decided it
-    win: round(100 * g.played.win),
-    endgame: !!g.endgame,
-    pointsLost: g.endgame ? g.pointsLost : null,
-    equityLost: round(g.best.equity - g.played.equity),
-    best: isBest ? null : compactMove(g.best),
+    stop: { ...state, coach: { ...state.coach, turn, tries, stop: { key, move, verdict, line: stopLine({ ...verdict, turn }) } } },
   };
 }
 
-const newTiles = (move) => (move.tiles ?? []).filter((t) => t.isNew);
-const fullWord = (move) => (move.tiles ?? []).map((t) => t.letter.toUpperCase()).join('');
-const isPass = (m) => !m.isExchange && !newTiles(m).length;
-
-function compactMove({ move }) {
-  if (move.isExchange) return { type: 'exchange', letters: (move.tiles ?? []).map((t) => t.letter).join(''), keep: move.leave, score: 0 };
-  if (isPass(move)) return { type: 'pass', score: 0 };
-  return {
-    type: 'play',
-    word: fullWord(move),
-    score: move.score,
-    isBingo: newTiles(move).length === 7,
-    tiles: move.tiles.map((t) => ({ row: t.row, col: t.col, letter: t.letter.toUpperCase(), isNew: !!t.isNew, isBlank: !!t.isBlank })),
-  };
-}
-
-// Is this too weak to let through for the bot you picked?
-export function shouldTakeBack(coach, opponentId) {
-  if (!coach || coach.isBest) return false;
-  if ((coach.cost ?? coach.lost) <= (TAKE_BACK_OVER[opponentId] ?? 5)) return false;
-  return coach.endgame || Math.abs(coach.equityLost) > CLOSE_ENOUGH;
-}
-
-const EDGE_ROWS = { 0: 'along the top row', 14: 'along the bottom row' };
-const EDGE_COLS = { 0: 'down the left edge', 14: 'down the right edge' };
-const column = (c) => String.fromCharCode(65 + c);
-
-// Your leave has to be at least this much worse (in points) to be blamed.
-const LEAVE_MATTERS = 4;
-
-// Three hints towards `best`, vague first. yours: the move handed back;
-// leaveLost: how much better the best move's leave is than yours.
-export function hintsFor(best, yours, leaveLost = 0) {
-  if (best.type === 'pass') return ['Sometimes the best play is no play.'];
-  if (best.type === 'exchange') {
-    const keep = [...(best.keep ?? '')].map((l) => (l === '?' ? 'the blank' : l));
-    return [
-      'Is any of this worth playing?',
-      'Trade some tiles in.',
-      keep.length ? `Keep ${keep.join(', ')}.` : 'Trade all of them.',
-    ];
-  }
-  const down = best.tiles.length > 1 && best.tiles[0].col === best.tiles[1].col;
-  const placed = best.tiles.filter((t) => t.isNew);
-  const first = best.tiles[0];
-  const same = yours?.tiles && moveLetters(yours.tiles) === moveLetters(placed);
-  const more = yours?.score != null ? best.score - yours.score : 0;
-  const vague = best.isBingo ? (yours?.tiles?.length === 7 ? "There's a better bingo." : "There's a bingo in this rack.")
-    : !yours ? `There's ${best.score} points here.`
-    : !yours.tiles ? "There's a good play on the board."
-    : same ? 'Right tiles, wrong place.'
-    : leaveLost >= LEAVE_MATTERS && leaveLost > more ? 'Think about what you keep.'
-    : more >= 8 ? `There's more than ${yours.score} here.`
-    : `The best play uses ${placed.length} tile${placed.length === 1 ? '' : 's'}.`;
-  const where = down
-    ? `Look ${EDGE_COLS[first.col] ?? `down column ${column(first.col)}`}.`
-    : `Look ${EDGE_ROWS[first.row] ?? `along row ${first.row + 1}`}.`;
-  const spot = down ? `${column(first.col)}${first.row + 1}` : `${first.row + 1}${column(first.col)}`;
-  return [vague, where, `It starts at ${spot}, with ${/^[AEFHILMNORSX]$/.test(first.letter) ? 'an' : 'a'} ${first.letter}.`];
-}
-const moveLetters = (tiles) => tiles.map((t) => (t.isBlank ? '?' : t.letter)).sort().join('');
-
-// Hints before you've played anything: towards the top play by score +
-// leave, so they're instant (no sim). After a take-back, that move's own.
-export async function askForHints(state) {
-  const retry = retryOf(state);
-  if (retry) return retry.hints;
-  const { moves } = await postGo('/generate-moves', { ...goRequest(state, 1), topN: 1 });
-  const top = moves?.[0];
-  return hintsFor(top ? compactMove({ move: top }) : { type: 'pass' }, null);
-}
-
-// The move handed back: the position is untouched, one take-back is used.
-export function handBack(state, move, coach) {
-  // Equity is points + leave, so what the points don't explain is the leave.
-  // (Nothing's kept for later in an endgame.)
-  const leaveLost = coach.endgame ? 0 : coach.equityLost - ((coach.best.score ?? 0) - (move.score ?? 0));
+// Spend a mulligan on the move he stopped. Your rack and the board never
+// changed, so this only counts it and opens the next hint.
+export function useMulligan(state) {
+  const stop = stopOf(state);
+  if (!stop || !mulligansLeft(state.coach)) return null;
+  const { tries } = thisTurn(state);
   return {
     ...state,
-    coach: {
-      ...state.coach,
-      retry: { turn: state.history.length, key: moveKey(move), hints: hintsFor(coach.best, move, leaveLost), coach },
-    },
+    coach: { ...state.coach, mulligans: mulligansLeft(state.coach) - 1, stop: null, tries: [...tries, { key: stop.key, verdict: stop.verdict }] },
   };
 }
 
-// The move handed back earlier this turn, or null.
-export const retryOf = (state) => (state.coach?.retry?.turn === state.history.length ? state.coach.retry : null);
-
-// The accepted move's grade on its history entry (none if it couldn't be graded).
-export function recordGrade(before, after, coach) {
-  const i = after.history.findIndex((h, at) => at >= before.history.length && h.player === 1);
-  const history = i < 0 || !coach ? after.history
-    : after.history.map((h, at) => (at === i ? { ...h, coach: { ...coach, ...(retryOf(before) ? { secondTry: true } : {}) } } : h));
-  return { ...after, history, coach: { ...after.coach, retry: null } };
+// The hint your mulligans have bought this turn. All of them lead to the same
+// better move, the first one he had in mind.
+export function hintNow(state) {
+  const { stop, tries } = thisTurn(state);
+  if (stop || !tries.length) return null;
+  const hints = hintsFor({ ...tries[0].verdict, turn: state.history.length });
+  return hints[Math.min(tries.length, hints.length) - 1];
 }
 
-// What the browser gets: whether he's on, and the hints if your last move
-// came back. Never the grade or the best move before your move is final.
+// The verdict on the history entry of your move that was just made, with any
+// moves you took back first.
+export function recordVerdict(before, after, verdict) {
+  const i = after.history.findIndex((h, at) => at >= before.history.length && h.player === 1);
+  const tries = thisTurn(before).tries.map((t) => t.verdict);
+  const history = i < 0 || (!verdict && !tries.length) ? after.history
+    : after.history.map((h, at) => (at === i ? { ...h, coach: { ...verdict, ...(tries.length ? { tries } : {}) } } : h));
+  return { ...after, history, coach: { ...after.coach, turn: null, stop: null, tries: [] } };
+}
+
+// Checks running behind the game: gameId -> Map(history index -> { verdict, promise }).
+// In memory: a restart loses them, and those moves go without a verdict.
+// One at a time per game, so a quick player doesn't crowd out people waiting.
+const later = new Map();
+// How long a finished game waits for the last of them.
+const LAST_VERDICTS_MS = 6000;
+
+export function gradeLater(gameId, state, move) {
+  const mine = later.get(gameId) ?? new Map();
+  later.set(gameId, mine);
+  const entry = { verdict: null };
+  const before = [...mine.values()].at(-1)?.promise;
+  mine.set(state.history.length, entry);
+  entry.promise = Promise.resolve(before).then(() => gradeMove(gameId, state, move, { stopsClock: false })).then((v) => { entry.verdict = v; entry.done = true; });
+}
+
+// Puts the ones that are ready into the state about to be saved.
+export function addLateVerdicts(gameId, state) {
+  const mine = later.get(gameId);
+  if (!mine) return state;
+  let { history } = state;
+  for (const [i, entry] of mine) {
+    if (!entry.done && !state.ended) continue;
+    mine.delete(i);
+    if (entry.verdict && history[i]) history = history.map((h, at) => (at === i ? { ...h, coach: { ...h.coach, ...entry.verdict } } : h));
+  }
+  if (!mine.size || state.ended) later.delete(gameId);
+  return history === state.history ? state : { ...state, history };
+}
+// The same, waiting for the rest first: for when the game has just ended.
+export async function allVerdicts(gameId, state) {
+  const waiting = [...(later.get(gameId)?.values() ?? [])].map((e) => e.promise);
+  if (waiting.length) {
+    let timer;
+    await Promise.race([Promise.all(waiting), new Promise((r) => { timer = setTimeout(r, LAST_VERDICTS_MS); })]);
+    clearTimeout(timer);
+  }
+  return addLateVerdicts(gameId, state);
+}
+
+function recapOf(state) {
+  const mistakes = [];
+  for (const h of state.history) {
+    if (h.player !== 1 || !h.coach) continue;
+    const first = h.coach.tries?.[0] ?? (h.coach.mistake ? h.coach : null);
+    if (first) mistakes.push({ kind: first.reason.kind, best: first.best, lost: first.lost, fixed: !h.coach.mistake });
+  }
+  return recapLine(mistakes, state.history.length);
+}
+
+// What the browser gets. During the game: how many mulligans, what he said,
+// and any hint you've paid for - never the better move. Once it's over, his
+// word on the game (the moves come with the history, view.js).
 export function coachView(state) {
   if (!state.coach?.on) return undefined;
-  const retry = state.ended ? null : retryOf(state);
-  return { retry: retry ? { hints: retry.hints } : null };
+  const base = { mulligans: mulligansLeft(state.coach), of: MULLIGANS };
+  if (state.ended) return { ...base, stop: null, hint: null, recap: recapOf(state) };
+  const stop = stopOf(state);
+  return { ...base, stop: stop ? { line: stop.line, move: stop.move } : null, hint: hintNow(state) };
 }

@@ -10,7 +10,7 @@ import { saveGame, findClockedGames, findOverdueBotTurns } from './repo.js';
 import { isOutOfTime, endOnTime, settleClock } from './botClock.js';
 import { botReply } from './botReply.js';
 import { saveFinished } from './archive.js';
-import { isCoachThinking } from './coach.js';
+import { isCoachThinking, addLateVerdicts } from './coach.js';
 import { OPPONENTS } from '../rules/opponents.js';
 
 // A just-finished bot game with a signed-in player, saved to their account.
@@ -40,7 +40,7 @@ export async function finishTimedOutGames(pool, archive, now = Date.now()) {
   let finished = 0;
   for (const row of await findClockedGames(pool)) {
     if (isCoachThinking(row.id) || !isOutOfTime(row.state, now)) continue;
-    const ended = endOnTime(row.state, now);
+    const ended = addLateVerdicts(row.id, endOnTime(row.state, now));
     // Compare-and-swap: a move landing at the same moment wins.
     if ((await saveGame(pool, row.id, row.version, ended)) === null) continue;
     archiveBotGame(archive, row, ended);
@@ -66,7 +66,7 @@ export async function playOverdueBotTurns(pool, archive, { seconds = OVERDUE_BOT
       console.error(`Game ${row.id}: overdue bot turn failed -`, err.message);
       continue; // tried again next sweep
     }
-    final = settleClock(row.state, final, Date.now());
+    final = addLateVerdicts(row.id, settleClock(row.state, final, Date.now()));
     // Compare-and-swap: the browser's own /bot-turn landing first wins.
     if ((await saveGame(pool, row.id, row.version, final)) === null) continue;
     archiveBotGame(archive, row, final);

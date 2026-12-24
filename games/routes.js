@@ -20,9 +20,10 @@
 // or { status: 'deferred' } (the client sent deferBot: true and will call
 // /bot-turn itself, so the human's move is answered without waiting on Wally).
 //
-// Coach games (coach.js): play / exchange / pass wait for the grade, and may
-// answer { coach: { retry: true }, state } instead - the move was handed
-// back, nothing was played.
+// Coach games (coach.js): play / exchange / pass wait for Wally's check, and
+// may answer { coach: { stopped: true }, state } instead - nothing was played
+// yet. Send the same move again to let it stand, or:
+//   POST /games/:id/mulligan        take it back, for a hint -> { state }
 
 import crypto from 'crypto';
 import express from 'express';
@@ -49,7 +50,7 @@ import { getRequestUser, publicUser } from '../auth/mount.js';
 import { isAuthOrigin } from '../auth/auth.js';
 import { OPPONENTS, DEFAULT_OPPONENT_ID } from '../rules/opponents.js';
 import { nextSeries } from './series.js';
-import { newCoach, gradeMove, moveKey, retryOf, shouldTakeBack, handBack, recordGrade, isCoachThinking, askForHints } from './coach.js';
+import { newCoach, checkMove, useMulligan, stopOf, moveKey, recordVerdict, gradeLater, addLateVerdicts, allVerdicts, isCoachThinking } from './coach.js';
 import { DAILY, tierFor } from '../engine/gates.js';
 import { createMemoryUsage } from '../engine/usage.js';
 import { hasPlus } from '../auth/plan.js';
@@ -313,7 +314,7 @@ export function createGamesRouter(pool, { auth = null, archive = null, slots = n
   // You ran out of time while it was your turn (games/botClock.js): end the
   // game as a timeout, save it, and return the new row values.
   async function endOnTimeAndSave(row) {
-    const ended = endOnTime(row.state, Date.now());
+    const ended = addLateVerdicts(row.id, endOnTime(row.state, Date.now()));
     const version = await saveGame(pool, row.id, row.version, ended);
     if (version === null) {
       const fresh = await loadGame(pool, row.id);
@@ -530,22 +531,29 @@ export function createGamesRouter(pool, { auth = null, archive = null, slots = n
     // Coach: he looks at the move before it's final. Your clock stopped when
     // it arrived.
     const coached = !!row.state.coach?.on && !!coachMove;
+    let checkLater = false;
     if (coached) {
-      const retry = retryOf(row.state);
-      const words = afterHuman.history[row.state.history.length]?.words ?? [];
-      const coach = retry?.key === moveKey(coachMove) ? retry.coach : await gradeMove(row.id, row.state, coachMove, words);
-      if (coach && !retry && shouldTakeBack(coach, row.state.opponentId)) {
-        const score = afterHuman.history[row.state.history.length]?.score ?? 0;
-        let back = handBack(row.state, { ...coachMove, score }, coach);
+      // He's waiting on an answer about another move.
+      const waiting = stopOf(row.state);
+      if (waiting && waiting.key !== moveKey(coachMove)) throw new HttpError(409, { error: 'coach_waiting', state: current });
+      const check = await checkMove(row.id, row.state, coachMove);
+      if (check.stop) {
+        let back = check.stop;
         // Charged for the time you took; your clock starts again now.
         back = settleClock(row.state, back, arrivedAt);
         back.clock = { ...back.clock, turnStartedAt: Date.now() };
         const version = row.version + 1;
-        const body = { coach: { retry: true }, state: toClientSnapshot(row.id, version, back) };
+        const body = { coach: { stopped: true }, state: toClientSnapshot(row.id, version, back) };
         if ((await saveGame(pool, row.id, row.version, back, { clientMoveId: meta.clientMoveId, response: body })) === null) return answerSaved(row.id, meta, res);
         return res.json(body);
       }
-      afterHuman = recordGrade(row.state, afterHuman, coach);
+      checkLater = check.verdict === 'later';
+      afterHuman = recordVerdict(row.state, afterHuman, checkLater ? null : check.verdict);
+      afterHuman = addLateVerdicts(row.id, afterHuman);
+      if (afterHuman.ended) {
+        if (checkLater) { gradeLater(row.id, row.state, coachMove); checkLater = false; }
+        afterHuman = await allVerdicts(row.id, afterHuman);
+      }
     }
 
     let final = afterHuman;
@@ -590,6 +598,7 @@ export function createGamesRouter(pool, { auth = null, archive = null, slots = n
     };
     const saved = await saveGame(pool, row.id, row.version, final, { clientMoveId: meta.clientMoveId, response: body });
     if (saved === null) return answerSaved(row.id, meta, res);
+    if (checkLater) gradeLater(row.id, row.state, coachMove);
     archiveIfEnded(row, row.state, final);
     if (bot?.status === 'deferred') startBotEarly(row.id, newVersion, final);
     res.json(body);
@@ -644,15 +653,23 @@ export function createGamesRouter(pool, { auth = null, archive = null, slots = n
     }
   });
 
-  // Coach: three hints for this turn, vague first.
-  router.post('/:id/hint', moveLimiter, async (req, res, next) => {
+  // Coach: spend a mulligan on the move he stopped. Asked twice (a lost
+  // answer), the second one finds nothing to spend and gets the state as is.
+  router.post('/:id/mulligan', moveLimiter, async (req, res, next) => {
     try {
       const row = await loadOwnedGame(pool, req, () => signedInPlayer(req));
       if (!row.state.coach?.on) throw bad('not a Coach game');
-      if (row.state.ended || row.state.currentPlayer !== 1) throw new HttpError(409, { error: 'not_your_turn' });
-      res.json({ hints: await askForHints(row.state) });
+      if (isOutOfTime(row.state, Date.now())) {
+        const timedOut = await endOnTimeAndSave(row);
+        throw new HttpError(410, { error: 'game_over', state: toClientSnapshot(row.id, timedOut.version, timedOut.state) });
+      }
+      const spent = row.state.ended ? null : useMulligan(row.state);
+      if (!spent) return res.json({ state: toClientSnapshot(row.id, row.version, row.state) });
+      const version = await saveGame(pool, row.id, row.version, spent);
+      if (version === null) return await answerSaved(row.id, {}, res);
+      res.json({ state: toClientSnapshot(row.id, version, spent) });
     } catch (err) {
-      next(err instanceof BotUnavailableError ? new HttpError(503, { error: 'bot_unavailable' }) : err);
+      next(err);
     }
   });
 
@@ -695,6 +712,7 @@ export function createGamesRouter(pool, { auth = null, archive = null, slots = n
       if (req.body?.reason === 'timeout') ended = { ...ended, endReason: 'timeout' };
       if (req.body?.reason === 'abandoned') ended = { ...ended, endReason: 'abandoned' };
       ended = settleClock(row.state, ended, Date.now());
+      ended = await allVerdicts(row.id, ended);
       const newVersion = await saveGame(pool, row.id, row.version, ended);
       if (newVersion === null) throw new HttpError(409, { error: 'version_conflict' });
       archiveIfEnded(row, row.state, ended);
@@ -739,6 +757,8 @@ export function createGamesRouter(pool, { auth = null, archive = null, slots = n
       }
       assertTileConservation(final);
       final = settleClock(row.state, final, Date.now()); // your turn starts now
+      // Coach: checks that ran behind the game.
+      final = final.ended ? await allVerdicts(row.id, final) : addLateVerdicts(row.id, final);
       const newVersion = await saveGame(pool, row.id, row.version, final);
       if (newVersion === null) {
         const fresh = await loadGame(pool, row.id);
