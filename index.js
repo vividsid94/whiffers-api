@@ -20,6 +20,8 @@ import { createPgStore, ensureMultiplayerSchema } from './mp/store.js';
 import { createPgArchive, ensureArchiveSchema } from './games/archive.js';
 import { ensureGamesSchema, cleanupGames, getGameForReplay } from './games/repo.js';
 import { replayRoute } from './games/replays.js';
+import { createMiniRouter } from './mini/routes.js';
+import { ensureMiniSchema, cleanupMini, countedMinis } from './mini/repo.js';
 import { finishTimedOutGames, playOverdueBotTurns } from './games/abandoned.js';
 import { preloadDictionaries } from './games/dictionary.js';
 import { createAuth } from './auth/auth.js';
@@ -95,6 +97,11 @@ async function ensureSchema() {
   } catch (err) {
     console.error('Schema check failed (games table):', err.message);
   }
+  try {
+    await ensureMiniSchema(pool);
+  } catch (err) {
+    console.error('Schema check failed (mini_games table):', err.message);
+  }
 }
 
 // 500s log the real error here and send the caller only a request id -
@@ -156,13 +163,13 @@ app.set('trust proxy', 1);
 const auth = process.env.BETTER_AUTH_SECRET ? createAuth({ database: pool }) : null;
 // Finished games with a signed-in player, kept for their game history.
 const archive = createPgArchive(pool);
-if (auth) mountAuth(app, auth, process.env, { archive });
+if (auth) mountAuth(app, auth, process.env, { archive, minis: (userId) => countedMinis(pool, userId) });
 else console.warn('BETTER_AUTH_SECRET not set - accounts are off');
 
 // /games has its own CORS allowlist, body limit and rate limits
 // (games/routes.js), and the account routes have theirs (above); everything
 // else keeps the open, read-mostly setup.
-const notGames = (middleware) => (req, res, next) => (req.path.startsWith('/games') || req.path.startsWith('/mp') || req.path.startsWith('/engine') || req.path.startsWith('/film') || isAuthPath(req.path) ? next() : middleware(req, res, next));
+const notGames = (middleware) => (req, res, next) => (req.path.startsWith('/games') || req.path.startsWith('/mini') || req.path.startsWith('/mp') || req.path.startsWith('/engine') || req.path.startsWith('/film') || isAuthPath(req.path) ? next() : middleware(req, res, next));
 app.use(notGames(cors()));
 // POST /registry carries a GCG transcript - a 1MB cap is generous headroom
 // (real games top out well under 100KB) while still bounding request size.
@@ -181,6 +188,8 @@ const slots = createSlots({ gamesPool: pool, mpStore, auth });
 // Daily Whiffers+ allowances counted in Postgres (engine/usage.js).
 const usage = createPgUsage(pool);
 app.use('/games', createGamesRouter(pool, { auth, archive, slots, usage }));
+// Daily Starter, the short daily on a small board (mini/).
+app.use('/mini', createMiniRouter(pool, { auth }));
 // The move generator's expensive calls, gated by sign-in (engine/).
 app.use('/engine', createEngineRouter({ auth, usage }));
 // Film Room: two bots play, a signed-in player watches (film/). User testing
@@ -1089,7 +1098,9 @@ preloadDictionaries();
 // Drop finished/abandoned games daily (one instance, so a timer is enough).
 const runGameCleanup = () => cleanupGames(pool)
   .then((n) => { if (n) console.log(`Cleaned up ${n} old games`); })
-  .catch((err) => console.error('Game cleanup failed:', err.message));
+  .catch((err) => console.error('Game cleanup failed:', err.message))
+  .then(() => cleanupMini(pool))
+  .catch((err) => console.error('Daily Starter cleanup failed:', err.message));
 runGameCleanup();
 setInterval(runGameCleanup, 24 * 60 * 60 * 1000).unref();
 // Games against a bot end when your clock runs out, tab open or not

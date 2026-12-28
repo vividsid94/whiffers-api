@@ -38,12 +38,17 @@ const PORT = Number(process.env.PORT) || 4000;
 const app = express();
 // Saved games in memory: kept as long as this process.
 const archive = createMemoryArchive();
-mountAuth(app, auth, process.env, { archive });
+const { ensureMiniSchema, countedMinis } = await import('../mini/repo.js');
+mountAuth(app, auth, process.env, { archive, minis: (userId) => countedMinis(pglite, userId) });
 const gamesPool = createFakePool();
 const mpStore = createMemoryStore();
 const { createSlots } = await import('../games/slots.js');
 const slots = createSlots({ gamesPool, mpStore });
 app.use('/games', createGamesRouter(gamesPool, { auth, archive, slots }));
+// Daily Starter (mini/), saved in PGlite with the accounts.
+const { createMiniRouter } = await import('../mini/routes.js');
+await ensureMiniSchema(pglite);
+app.use('/mini', createMiniRouter(pglite, { auth }));
 const { createEngineRouter } = await import('../engine/routes.js');
 app.use('/engine', createEngineRouter({ auth }));
 const { createFilmRouter } = await import('../film/routes.js');

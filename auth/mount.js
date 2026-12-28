@@ -14,6 +14,8 @@ import { cleanResult, recordPuzzleResult, readPuzzleStats, createPuzzleLimiter }
 import { summaryFor, detailFor, summaryForSeat, botSeatOf } from '../games/archive.js';
 import { OPPONENTS } from '../rules/opponents.js';
 import { WINNY } from '../film/run.js';
+import { getTodayDateKey } from '../games/daily.js';
+import { dailyStreak, finishedDaily } from '../games/dailyStreak.js';
 import { profileStats } from '../games/profile.js';
 import { friendshipsFor } from './friends.js';
 import { unlocksFromLines } from './unlocks.js';
@@ -107,8 +109,9 @@ export async function withCurrentNames(auth, value) {
   return value;
 }
 
-// opts.archive: saved games (games/archive.js) for /me/games.
-export function mountAuth(app, auth, env = process.env, { archive = null } = {}) {
+// opts.archive: saved games (games/archive.js) for /me/games. opts.minis:
+// (userId) => their Daily Starter games that count (mini/repo.js countedMinis).
+export function mountAuth(app, auth, env = process.env, { archive = null, minis = async () => [] } = {}) {
   const corsMiddleware = authCors(env);
   // Better Auth reads the request body itself, so its routes go in before
   // any express.json(). Its rate limits need the visitor's IP: hand it
@@ -180,6 +183,26 @@ export function mountAuth(app, auth, env = process.env, { archive = null } = {})
       res.status(500).json({ error: 'Could not save that puzzle' });
     }
   });
+  // Your dailies: { streak, play, starter }, the days in a row and the days
+  // you've finished of each kind.
+  me.get('/daily', requireUser(auth), async (req, res) => {
+    try {
+      const [lines, starters] = await Promise.all([
+        archive ? archive.linesForUser(req.user.id, { mode: 'daily' }) : [],
+        minis(req.user.id),
+      ]);
+      const play = lines.filter(finishedDaily).map((l) => ({ day: l.dailyDate, endedAt: l.endedAt }));
+      const starter = starters.filter((g) => g.endReason !== 'resigned');
+      res.json({
+        streak: dailyStreak([...play, ...starter], getTodayDateKey()),
+        play: [...new Set(play.map((g) => g.day))],
+        starter: starter.map((g) => g.day),
+      });
+    } catch (err) {
+      console.error('GET /me/daily failed:', err.message);
+      res.status(500).json({ error: 'Could not load your dailies' });
+    }
+  });
   // Your finished games (saved whenever you were signed in), newest first,
   // from your side. ?before=<endedAt> pages back; ?limit= up to 50.
   me.get('/games', requireUser(auth), async (req, res) => {
@@ -235,11 +258,14 @@ export function mountAuth(app, auth, env = process.env, { archive = null } = {})
       // progress and friendships (refreshUnlocks), not one after another.
       const linesP = archive ? archive.linesForUser(user.id) : Promise.resolve([]);
       const puzzlesP = readPuzzleStats(auth, user.id);
+      const minisP = minis(user.id);
       // Don't let a failure surface as an unhandled rejection before
       // refreshUnlocks awaits them; the awaits below still throw.
-      linesP.catch(() => {}); puzzlesP.catch(() => {});
+      linesP.catch(() => {}); puzzlesP.catch(() => {}); minisP.catch(() => {});
       const saved = (await refreshUnlocks(user.id, { lines: linesP, puzzles: puzzlesP })).data;
-      const [lines, puzzles] = await Promise.all([linesP, puzzlesP]);
+      const [lines, puzzles, starters] = await Promise.all([linesP, puzzlesP, minisP]);
+      // Daily Starter: apart from the stats, since you start ahead.
+      const starter = { games: starters.length, wins: starters.filter((g) => g.won).length };
       const joined = user.createdAt ? new Date(user.createdAt).getTime() : null;
       // Heads Will Roll: best score and which exhibits they've collected
       // (from their saved progress). Only ids and dates - the page decides
@@ -252,7 +278,7 @@ export function mountAuth(app, auth, env = process.env, { archive = null } = {})
         best: hwr?.best ?? 0,
         exhibits: Object.entries(hwr?.exhibits ?? {}).map(([id, e]) => ({ id, at: e.at })).sort((a, b) => b.at.localeCompare(a.at)),
       };
-      res.json({ profile: { username: publicUser(user).username, joinedAt: joined, ...identityFrom(saved), plus: hasPlus(user) }, stats: await withCurrentNames(auth, profileStats(lines)), museum, puzzles, unlocks });
+      res.json({ profile: { username: publicUser(user).username, joinedAt: joined, ...identityFrom(saved), plus: hasPlus(user) }, stats: await withCurrentNames(auth, profileStats(lines)), museum, puzzles, unlocks, starter });
     } catch (err) {
       console.error('GET /profiles/:username failed:', err.message);
       res.status(500).json({ error: 'Could not load that profile' });

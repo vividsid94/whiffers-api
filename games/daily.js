@@ -19,10 +19,13 @@ export const isDailyAvailable = () => DAILY_SECRET.length >= 16;
 
 // Today in US Eastern time - copied from whiffers' getTodayDateKey so the
 // server and the app roll over to a new Daily at the same moment.
-export function getTodayDateKey() {
+export const getTodayDateKey = () => dateKeyAt(Date.now());
+
+// The day it was (US Eastern) at a moment in epoch ms.
+export function dateKeyAt(ms) {
   const parts = new Intl.DateTimeFormat('en-US', {
     timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit',
-  }).formatToParts(new Date());
+  }).formatToParts(new Date(ms));
   const lookup = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
   return `${lookup.year}-${lookup.month}-${lookup.day}`;
 }

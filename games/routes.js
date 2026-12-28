@@ -61,7 +61,7 @@ import {
 
 const MODES = ['classic', 'daily', 'drawbacks', 'inch', 'bs'];
 const OPPONENT_IDS = OPPONENTS.map(o => o.id);
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const MOVE_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 
 // The live site and its subdomains (www., staging.), Railway-hosted builds
@@ -77,9 +77,10 @@ export function isAllowedOrigin(origin) {
     || /^http:\/\/localhost:\d+$/.test(origin);
 }
 
-const hashToken = (token) => crypto.createHash('sha256').update(token).digest();
+export const hashToken = (token) => crypto.createHash('sha256').update(token).digest();
 
-class HttpError extends Error {
+// Also used by Daily Starter's routes (mini/routes.js), like the parsers below.
+export class HttpError extends Error {
   constructor(status, body) {
     super(body.error);
     this.status = status;
@@ -87,23 +88,24 @@ class HttpError extends Error {
   }
 }
 
-function bad(reason) {
+export function bad(reason) {
   return new HttpError(400, { error: 'invalid_request', reason });
 }
 
-function parseTiles(raw) {
+// size: the board's width.
+export function parseTiles(raw, size = 15) {
   if (!Array.isArray(raw) || raw.length < 1 || raw.length > 7) throw bad('tiles must be 1-7 tiles');
   return raw.map((t) => {
     if (!t || typeof t !== 'object') throw bad('bad tile');
     const { row, col, letter, isBlank } = t;
-    if (!Number.isInteger(row) || !Number.isInteger(col) || row < 0 || row > 14 || col < 0 || col > 14) throw bad('tile off the board');
+    if (!Number.isInteger(row) || !Number.isInteger(col) || row < 0 || row >= size || col < 0 || col >= size) throw bad('tile off the board');
     if (typeof letter !== 'string' || !/^[A-Z]$/.test(letter)) throw bad('tile letter must be A-Z');
     if (isBlank !== undefined && typeof isBlank !== 'boolean') throw bad('isBlank must be true/false');
     return { row, col, letter, isBlank: !!isBlank };
   });
 }
 
-function parseExchangeLetters(raw) {
+export function parseExchangeLetters(raw) {
   if (!Array.isArray(raw) || raw.length < 1 || raw.length > 7) throw bad('tiles must be 1-7 letters');
   return raw.map((t) => {
     if (typeof t !== 'string' || !/^[A-Z?]$/.test(t)) throw bad('exchange tiles must be A-Z or ?');
@@ -111,11 +113,19 @@ function parseExchangeLetters(raw) {
   });
 }
 
-function parseMoveMeta(body) {
+export function parseMoveMeta(body) {
   const { clientMoveId, expectedVersion } = body ?? {};
   if (typeof clientMoveId !== 'string' || !MOVE_ID_RE.test(clientMoveId)) throw bad('clientMoveId required');
   if (!Number.isInteger(expectedVersion) || expectedVersion < 0) throw bad('expectedVersion required');
   return { clientMoveId, expectedVersion };
+}
+
+// Whether the request holds the game's token (compared in constant time).
+export function tokenOpens(req, row) {
+  const token = req.get('X-Game-Token') ?? req.body?.token;
+  if (typeof token !== 'string' || token.length < 20 || token.length > 100) return false;
+  const given = hashToken(token);
+  return row.token_hash.length === given.length && crypto.timingSafeEqual(row.token_hash, given);
 }
 
 // Loads the game and checks it's yours: the game's token (checked in
@@ -129,11 +139,7 @@ async function loadOwnedGame(pool, req, signedIn, id = req.params.id) {
   if (!UUID_RE.test(id)) throw notFound();
   const row = await loadGame(pool, id);
   if (!row) throw notFound();
-  const token = req.get('X-Game-Token') ?? req.body?.token;
-  if (typeof token === 'string' && token.length >= 20 && token.length <= 100) {
-    const given = hashToken(token);
-    if (row.token_hash.length === given.length && crypto.timingSafeEqual(row.token_hash, given)) return row;
-  }
+  if (tokenOpens(req, row)) return row;
   if (row.user_id) {
     const player = await signedIn();
     if (player && player.userId === row.user_id) return row;

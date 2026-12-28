@@ -51,9 +51,10 @@ export function createMemoryArchive() {
     },
     // Every saved game's one-line summary for a player, newest first (for
     // profile stats).
-    async linesForUser(userId, { limit = 2000 } = {}) {
+    async linesForUser(userId, { limit = 2000, mode = null } = {}) {
       return [...records.values()]
         .filter(r => r.seats[1]?.userId === userId || r.seats[2]?.userId === userId)
+        .filter(r => mode == null || r.mode === mode)
         .sort((a, b) => b.endedAt - a.endedAt)
         .slice(0, limit)
         .map(r => lineFor(r, userId));
@@ -154,12 +155,12 @@ export function createPgArchive(pool) {
     },
     // The stored one-line summaries (worked out when the game was saved), so
     // profile stats don't have to load every whole game.
-    async linesForUser(userId, { limit = 2000 } = {}) {
+    async linesForUser(userId, { limit = 2000, mode = null } = {}) {
       const { rows } = await pool.query(
         `SELECT id, CASE WHEN seat1_user_id = $1 THEN seat1_line ELSE seat2_line END AS line
-         FROM finished_games WHERE seat1_user_id = $1 OR seat2_user_id = $1
+         FROM finished_games WHERE (seat1_user_id = $1 OR seat2_user_id = $1) AND ($3::text IS NULL OR mode = $3)
          ORDER BY ended_at DESC LIMIT $2`,
-        [userId, limit],
+        [userId, limit, mode],
       );
       const lines = [];
       for (const row of rows) {
