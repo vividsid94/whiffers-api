@@ -72,10 +72,12 @@ function parseTiles(raw) {
   if (!Array.isArray(raw) || raw.length < 1 || raw.length > 7) throw bad('tiles must be 1-7 tiles');
   return raw.map((t) => {
     if (!t || typeof t !== 'object') throw bad('bad tile');
-    const { row, col, letter, isBlank } = t;
+    const { row, col, letter, isBlank, value } = t;
     if (!Number.isInteger(row) || !Number.isInteger(col) || row < 0 || row > 14 || col < 0 || col > 14) throw bad('tile off the board');
     if (typeof letter !== 'string' || !/^[A-Z]$/.test(letter)) throw bad('tile letter must be A-Z');
-    return { row, col, letter, isBlank: !!isBlank };
+    // Decay: which copy of the letter was played (drawbacks.js chooseCopies).
+    if (value !== undefined && !Number.isInteger(value)) throw bad('tile value must be a whole number');
+    return { row, col, letter, isBlank: !!isBlank, ...(value === undefined ? {} : { value }) };
   });
 }
 

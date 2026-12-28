@@ -269,19 +269,34 @@ function rackTiles(rack, overrides) {
 }
 const overridesOf = (tiles) => tiles.filter(t => t.value !== normalValue(t.letter)).map(t => ({ letter: t.letter, value: t.value }));
 
-// The used letters leave the rack: a play uses each letter's highest-valued
-// copy, an exchange sends the lowest.
-function takeTiles(tiles, letters, highest) {
+// The used letters leave the rack: a play uses the copies the player chose
+// (values, in the letters' order), else each letter's highest-valued one; an
+// exchange sends the lowest.
+function takeTiles(tiles, letters, highest, values = []) {
   const left = [...tiles];
   const taken = [];
-  for (const letter of letters) {
-    let best = -1;
-    left.forEach((t, i) => {
+  for (const [n, letter] of letters.entries()) {
+    let best = left.findIndex(t => t.letter === letter && t.value === values?.[n]);
+    if (best === -1) left.forEach((t, i) => {
       if (t.letter === letter && (best === -1 || (highest ? t.value > left[best].value : t.value < left[best].value))) best = i;
     });
     if (best !== -1) taken.push(left.splice(best, 1)[0]);
   }
   return { left, taken };
+}
+
+// Which copies a play uses, by value, when the player tapped particular ones
+// (Decay: two I's can be worth different points). null: nothing chosen, or
+// not copies they hold - then it's the highest-valued ones.
+function chooseCopies(state, p, tiles) {
+  if (!VALUED.has(state.drawbacks.ids[p]) || !tiles.every(t => Number.isInteger(t.value))) return null;
+  const pool = rackTiles(state.racks[p], valuesOf(state.drawbacks, p).rack);
+  for (const t of tiles) {
+    const i = pool.findIndex(x => x.letter === (t.isBlank ? '?' : t.letter) && x.value === t.value);
+    if (i === -1) return null;
+    pool.splice(i, 1);
+  }
+  return tiles.map(t => t.value);
 }
 
 function withValues(state, p, patch) {
@@ -323,7 +338,7 @@ export function changeValues(before, after) {
     // tile is back to normal, played ones included.
     next = withValues(next, m, { rack: overridesOf([]) });
   } else if (VALUED.has(id)) {
-    const { left: kept, taken } = takeTiles(rackTiles(before.racks[m], valuesOf(after.drawbacks, m).rack), used, entry.type === 'play');
+    const { left: kept, taken } = takeTiles(rackTiles(before.racks[m], valuesOf(after.drawbacks, m).rack), used, entry.type === 'play', entry.copyValues);
     if (entry.type === 'play') {
       const pending = [...taken];
       for (const t of entry.placed) {
@@ -598,14 +613,18 @@ export async function prepareHumanTurn(state, player = 1) {
 export async function applyHumanDrawbackPlay(state, tiles, isValidWord, player = 1) {
   applyHumanPlay(state, tiles, isValidWord, { player }); // throws on an illegal play
   const ready = ensureRolls(state);
+  const copyValues = chooseCopies(ready, player, tiles);
   const judged = await postGo('/drawback-moves', movesRequest(ready, player, {
     proposed: tiles.map(t => ({ row: t.row, col: t.col, letter: t.letter, isBlank: !!t.isBlank })),
+    ...(copyValues ? { proposedValues: tiles.map((t, i) => [t.row, t.col, copyValues[i]]) } : {}),
   }));
   if (!judged.proposedAllowed || !judged.proposed) {
     throw new MoveError('invalid_move', judged.proposedReason || "Your drawback doesn't allow that move");
   }
   const scored = withGift(ghostly(ready, player, judged.proposed), judged.proposed);
   if (judged.devil && placedKey(judged.devil.tiles) === placedKey(judged.proposed.tiles)) scored.extra.obeyedDevil = true;
+  // For changeValues. Never sent to either player (view.js lists what is).
+  if (copyValues) scored.extra.copyValues = copyValues;
   const next = noteGift(applyHumanPlay(ready, tiles, isValidWord, { ...scored, player }), player);
   // Only multiplayer hides a person's score cut (from the other person).
   return ready.multiplayer ? hideScoreCut(next, player, judged.proposed, scored) : next;

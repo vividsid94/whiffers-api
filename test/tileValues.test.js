@@ -96,3 +96,14 @@ test('Goose Egg: 2 random tiles are 0 for one turn, then everything is back to n
   next = step(next, applyPass(next, 2));
   assert.equal(rackOf(next, 1).length, 2);
 });
+
+test('Decay: the copy you chose is the one that leaves your rack', () => {
+  const s = drawbacksGame('CIITDOG', 'EEARSTN', { player: 52, wally: 1 });
+  s.drawbacks.values = { 1: { rack: [{ letter: 'I', value: -2 }], board: {} } };
+  const play = (copyValues) => rackOf(changeValues(s, applyHumanPlay(s, [
+    { row: 7, col: 7, letter: 'I' }, { row: 7, col: 8, letter: 'T' },
+  ], anyWord, { extra: copyValues ? { copyValues } : {} })), 1).filter(t => t[0] === 'I');
+  assert.deepEqual(play([-2, 1]), ['I0']); // the -2 one played: the 1 stays, and loses a point
+  assert.deepEqual(play([1, 1]), ['I-3']);
+  assert.deepEqual(play(null), ['I-3']); // nothing chosen: the highest
+});
