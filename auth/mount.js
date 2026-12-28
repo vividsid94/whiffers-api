@@ -11,7 +11,7 @@ import { isAuthOrigin, CLIENT_IP_HEADER, USERNAME_PATTERN } from './auth.js';
 import { readUserData, writeUserData, MAX_DATA_BYTES } from './userData.js';
 import { identityFrom } from './looks.js';
 import { cleanResult, recordPuzzleResult, readPuzzleStats, createPuzzleLimiter } from './puzzles.js';
-import { summaryFor, detailFor, summaryForSeat, botSeatOf } from '../games/archive.js';
+import { summaryFor, detailFor, summaryForSeat, botSeatOf, ONLY } from '../games/archive.js';
 import { OPPONENTS } from '../rules/opponents.js';
 import { WINNY } from '../film/run.js';
 import { getTodayDateKey } from '../games/daily.js';
@@ -150,6 +150,8 @@ export function mountAuth(app, auth, env = process.env, { archive = null, minis 
   // Game lists: ?offRecord=1 for the "Off the record" tab, otherwise the
   // games that count (off-the-record ones left out).
   const offRecordParam = (req) => req.query.offRecord === '1';
+  // ?only=people etc.: one profile tab's games (games/archive.js ONLY).
+  const onlyParam = (req) => (ONLY.includes(req.query.only) ? req.query.only : null);
 
   const me = express.Router();
   me.use(corsMiddleware);
@@ -291,7 +293,7 @@ export function mountAuth(app, auth, env = process.env, { archive = null, minis 
       const id = req.profileUser.id;
       const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 20));
       const before = req.query.before != null && /^\d+$/.test(String(req.query.before)) ? Number(req.query.before) : null;
-      const games = (await archive.listForUser(id, { limit, before, offRecord: offRecordParam(req) })).map((r) => summaryFor(r, id));
+      const games = (await archive.listForUser(id, { limit, before, offRecord: offRecordParam(req), only: onlyParam(req) })).map((r) => summaryFor(r, id));
       res.json({ games: await withCurrentNames(auth, games), next: games.length === limit ? games[games.length - 1].endedAt : null });
     } catch (err) {
       console.error('GET /profiles/:username/games failed:', err.message);
@@ -338,7 +340,7 @@ export function mountAuth(app, auth, env = process.env, { archive = null, minis 
     try {
       const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 20));
       const before = req.query.before != null && /^\d+$/.test(String(req.query.before)) ? Number(req.query.before) : null;
-      const games = (await archive.listForBot(req.bot.id, { limit, before, offRecord: false })).map((r) => summaryForSeat(r, botSeatOf(r, req.bot.id)));
+      const games = (await archive.listForBot(req.bot.id, { limit, before, offRecord: false, only: onlyParam(req) })).map((r) => summaryForSeat(r, botSeatOf(r, req.bot.id)));
       res.json({ games: await withCurrentNames(auth, games), next: games.length === limit ? games[games.length - 1].endedAt : null });
     } catch (err) {
       console.error('GET /bots/:botId/games failed:', err.message);

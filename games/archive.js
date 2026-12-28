@@ -31,6 +31,31 @@ const clone = (v) => (v == null ? v : JSON.parse(JSON.stringify(v)));
 // Room game - two bots, kept for their profiles.)
 export const hasAccount = (record) => record.source === 'film' || !!(record.seats[1]?.userId || record.seats[2]?.userId);
 
+// The profile's Games tabs: a list can be cut down to one of these ('people'
+// = signed-in players and guests; the last four are modes), so a tab doesn't
+// have to page through every game to find its own.
+export const ONLY = ['people', 'bots', 'wally', 'classic', 'drawbacks', 'bs', 'daily'];
+
+function isOnly(record, me, only) {
+  if (only == null) return true;
+  const opponentBot = record.seats[me === 1 ? 2 : 1]?.botId ?? null;
+  if (only === 'people') return opponentBot == null;
+  if (only === 'bots') return opponentBot != null;
+  if (only === 'wally') return opponentBot === 'wally';
+  return record.mode === only;
+}
+
+// The same in SQL: $1 = whose list, $5 = only; seat1Col = the column that
+// says $1 sat in seat 1.
+const onlySql = (seat1Col) => {
+  const opponentBot = `(CASE WHEN ${seat1Col} = $1 THEN seat2_bot_id ELSE seat1_bot_id END)`;
+  return `($5::text IS NULL OR CASE $5::text
+             WHEN 'people' THEN ${opponentBot} IS NULL
+             WHEN 'bots' THEN ${opponentBot} IS NOT NULL
+             WHEN 'wally' THEN ${opponentBot} IS NOT DISTINCT FROM 'wally'
+             ELSE mode = $5 END)`;
+};
+
 export function createMemoryArchive() {
   const records = new Map();
   return {
@@ -40,10 +65,11 @@ export function createMemoryArchive() {
       records.set(record.id, clone(record));
       return true;
     },
-    async listForUser(userId, { limit = 20, before = null, offRecord = null } = {}) {
+    async listForUser(userId, { limit = 20, before = null, offRecord = null, only = null } = {}) {
       return [...records.values()]
         .filter(r => r.seats[1]?.userId === userId || r.seats[2]?.userId === userId)
         .filter(r => before == null || r.endedAt < before)
+        .filter(r => isOnly(r, seatOf(r, userId), only))
         .filter(r => offRecord == null || !!r.state.offRecord === offRecord)
         .sort((a, b) => b.endedAt - a.endedAt)
         .slice(0, limit)
@@ -68,10 +94,11 @@ export function createMemoryArchive() {
     },
     // Bot profiles: a bot's games, from its side (a bot in both seats
     // counts as seat 1).
-    async listForBot(botId, { limit = 20, before = null, offRecord = null } = {}) {
+    async listForBot(botId, { limit = 20, before = null, offRecord = null, only = null } = {}) {
       return [...records.values()]
         .filter(r => botSeatOf(r, botId))
         .filter(r => before == null || r.endedAt < before)
+        .filter(r => isOnly(r, botSeatOf(r, botId), only))
         .filter(r => offRecord == null || !!r.state.offRecord === offRecord)
         .sort((a, b) => b.endedAt - a.endedAt)
         .slice(0, limit)
@@ -150,14 +177,15 @@ export function createPgArchive(pool) {
       return rowCount > 0;
     },
     // offRecord: true = only off-the-record games, false = none, null = all.
-    async listForUser(userId, { limit = 20, before = null, offRecord = null } = {}) {
+    async listForUser(userId, { limit = 20, before = null, offRecord = null, only = null } = {}) {
       const { rows } = await pool.query(
         `SELECT id, data FROM finished_games
          WHERE (seat1_user_id = $1 OR seat2_user_id = $1)
            AND ($2::bigint IS NULL OR ended_at < to_timestamp($2 / 1000.0))
            AND ($4::boolean IS NULL OR COALESCE((data->'state'->>'offRecord')::boolean, false) = $4)
+           AND ${onlySql('seat1_user_id')}
          ORDER BY ended_at DESC LIMIT $3`,
-        [userId, before, limit, offRecord],
+        [userId, before, limit, offRecord, only],
       );
       return rows.map(fromRow);
     },
@@ -196,14 +224,15 @@ export function createPgArchive(pool) {
     // Bot profiles: a bot's games, newest first, and their stats lines (the
     // seat-1 line when the bot played itself). Lines missing from older
     // games are worked out once and stored, as for players.
-    async listForBot(botId, { limit = 20, before = null, offRecord = null } = {}) {
+    async listForBot(botId, { limit = 20, before = null, offRecord = null, only = null } = {}) {
       const { rows } = await pool.query(
         `SELECT id, data FROM finished_games
          WHERE (seat1_bot_id = $1 OR seat2_bot_id = $1)
            AND ($2::bigint IS NULL OR ended_at < to_timestamp($2 / 1000.0))
            AND ($4::boolean IS NULL OR COALESCE((data->'state'->>'offRecord')::boolean, false) = $4)
+           AND ${onlySql('seat1_bot_id')}
          ORDER BY ended_at DESC LIMIT $3`,
-        [botId, before, limit, offRecord],
+        [botId, before, limit, offRecord, only],
       );
       return rows.map(fromRow);
     },
