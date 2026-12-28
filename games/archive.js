@@ -59,6 +59,13 @@ export function createMemoryArchive() {
         .slice(0, limit)
         .map(r => lineFor(r, userId));
     },
+    // Everyone's Dailies for these days, for the leaderboard (a Daily's
+    // player is always seat 1).
+    async dailiesBetween(from, to) {
+      return [...records.values()]
+        .filter(r => r.mode === 'daily' && r.dailyDate >= from && r.dailyDate <= to && r.seats[1]?.userId)
+        .map(r => dailyEntry(r.seats[1].userId, summaryForSeat(r, 1)));
+    },
     // Bot profiles: a bot's games, from its side (a bot in both seats
     // counts as seat 1).
     async listForBot(botId, { limit = 20, before = null, offRecord = null } = {}) {
@@ -104,6 +111,7 @@ export async function ensureArchiveSchema(pool) {
     ALTER TABLE finished_games ADD COLUMN IF NOT EXISTS seat2_line JSONB;
     CREATE INDEX IF NOT EXISTS idx_finished_seat1 ON finished_games(seat1_user_id, ended_at DESC) WHERE seat1_user_id IS NOT NULL;
     CREATE INDEX IF NOT EXISTS idx_finished_seat2 ON finished_games(seat2_user_id, ended_at DESC) WHERE seat2_user_id IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_finished_daily ON finished_games((data->>'dailyDate')) WHERE mode = 'daily';
     -- Bot profiles: which bot sat where. Older games get theirs from the
     -- saved record (only rows not filled in yet, so this is cheap after the
     -- first run); their stats lines are worked out the first time the bot's
@@ -177,6 +185,14 @@ export function createPgArchive(pool) {
       }
       return lines;
     },
+    async dailiesBetween(from, to) {
+      const { rows } = await pool.query(
+        `SELECT seat1_user_id, seat1_line FROM finished_games
+         WHERE mode = 'daily' AND data->>'dailyDate' BETWEEN $1 AND $2 AND seat1_user_id IS NOT NULL AND seat1_line IS NOT NULL`,
+        [from, to],
+      );
+      return rows.map((r) => dailyEntry(r.seat1_user_id, r.seat1_line));
+    },
     // Bot profiles: a bot's games, newest first, and their stats lines (the
     // seat-1 line when the bot played itself). Lines missing from older
     // games are worked out once and stored, as for players.
@@ -225,11 +241,17 @@ export function createPgArchive(pool) {
   };
 }
 
+const dailyEntry = (userId, line) => ({
+  userId, day: line.dailyDate, endedAt: line.endedAt, endReason: line.endReason,
+  score: line.you.score, margin: line.you.score - line.them.score, cheese: !!line.you.cheese,
+});
+
 // Saving never gets in the way of a game: a failure is logged, not thrown.
 export async function saveFinished(archive, record) {
   if (!archive || !hasAccount(record)) return;
   try {
     await archive.save(record);
+    archive.onSaved?.(record); // the leaderboard (mini/leaderboard.js)
   } catch (err) {
     console.error(`[archive] couldn't save game ${record.id}:`, err.message);
   }

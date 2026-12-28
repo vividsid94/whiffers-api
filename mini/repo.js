@@ -23,6 +23,7 @@ export async function ensureMiniSchema(pool) {
   // Your first finished game of a day is the one that counts: one each.
   await pool.query('CREATE UNIQUE INDEX IF NOT EXISTS idx_mini_games_counts ON mini_games(user_id, day) WHERE counts');
   await pool.query("CREATE INDEX IF NOT EXISTS idx_mini_games_going ON mini_games(user_id, day) WHERE status = 'active'");
+  await pool.query('CREATE INDEX IF NOT EXISTS idx_mini_games_day ON mini_games(day) WHERE counts');
   await pool.query('CREATE INDEX IF NOT EXISTS idx_mini_games_updated ON mini_games(updated_at)');
 }
 
@@ -61,6 +62,16 @@ export async function countedMinis(pool, userId) {
     [userId],
   );
   return rows.map((r) => ({ day: r.day, won: r.won, endedAt: new Date(r.ended_at).getTime(), endReason: r.end_reason }));
+}
+
+// Everyone's games that count for these days, for the leaderboard.
+export async function countedBetween(pool, from, to) {
+  const { rows } = await pool.query(
+    `SELECT user_id, day, margin, ended_at, state->>'endReason' AS end_reason FROM mini_games
+     WHERE counts AND day BETWEEN $1 AND $2`,
+    [from, to],
+  );
+  return rows.map((r) => ({ userId: r.user_id, day: r.day, margin: r.margin, endedAt: new Date(r.ended_at).getTime(), endReason: r.end_reason }));
 }
 
 // Returns the row as saved, or null if something else was saved first.

@@ -48,7 +48,7 @@ app.use('/games', createGamesRouter(gamesPool, { auth, archive, slots }));
 // Daily Starter (mini/), saved in PGlite with the accounts.
 const { createMiniRouter } = await import('../mini/routes.js');
 await ensureMiniSchema(pglite);
-app.use('/mini', createMiniRouter(pglite, { auth }));
+app.use('/mini', createMiniRouter(pglite, { auth, archive }));
 const { createEngineRouter } = await import('../engine/routes.js');
 app.use('/engine', createEngineRouter({ auth }));
 const { createFilmRouter } = await import('../film/routes.js');

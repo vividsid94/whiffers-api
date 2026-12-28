@@ -2,8 +2,8 @@
 // scores, how well Wally Jr. plays, and par. Made ahead of time on Sid's
 // computer (scrabble-move-generator mini_boards_test.go) and read from
 // boards.json, so everyone gets the same game. The file has the draw order
-// in it, and this repo is public: anyone could look ahead. Make the repo
-// private before adding a leaderboard.
+// in it, so this repo has to be private now there's a leaderboard: anyone
+// who can read it can look ahead.
 
 import fs from 'fs';
 import { getTodayDateKey } from '../games/daily.js';

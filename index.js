@@ -189,7 +189,7 @@ const slots = createSlots({ gamesPool: pool, mpStore, auth });
 const usage = createPgUsage(pool);
 app.use('/games', createGamesRouter(pool, { auth, archive, slots, usage }));
 // Daily Starter, the short daily on a small board (mini/).
-app.use('/mini', createMiniRouter(pool, { auth }));
+app.use('/mini', createMiniRouter(pool, { auth, archive }));
 // The move generator's expensive calls, gated by sign-in (engine/).
 app.use('/engine', createEngineRouter({ auth, usage }));
 // Film Room: two bots play, a signed-in player watches (film/). User testing

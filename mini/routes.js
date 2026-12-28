@@ -12,6 +12,10 @@
 //   POST /mini/:id/pass
 //   POST /mini/:id/resign
 //   POST /mini/:id/bot-turn  Wally Jr.'s turn again, if Go was down
+//   GET  /mini/leaderboard?date= or ?week=  a day's list, or the list of the
+//                            week that day is in (leaderboard.js)
+//   GET  /mini/leaderboard/top              the homepage's first three
+//                            Both: ?game=play (Daily Play, the default) or starter
 //
 // Moves carry clientMoveId and expectedVersion, as in /games, and answer
 // { state } with Wally Jr.'s reply already played: it's in state.history.
@@ -31,10 +35,12 @@ import { isAuthOrigin } from '../auth/auth.js';
 import { botTurn, makeRecap } from './bot.js';
 import { dealFor, PREMIUMS, SIZE } from './deal.js';
 import { assertAllTiles, LEXICON, newGame, pass, play, resign, swap, toView } from './game.js';
+import { createLeaderboard, GAMES } from './leaderboard.js';
 import { findMini, insertMini, loadMini, saveMini, saveRecap } from './repo.js';
 
-// opts.today: the date, for tests.
-export function createMiniRouter(pool, { auth = null, today = getTodayDateKey } = {}) {
+// opts.archive: finished Daily Play games, for its leaderboard. opts.today: the
+// date, for tests.
+export function createMiniRouter(pool, { auth = null, archive = null, today = getTodayDateKey } = {}) {
   const router = express.Router();
   router.use(cors((req, cb) => {
     const origin = req.get('Origin');
@@ -43,13 +49,17 @@ export function createMiniRouter(pool, { auth = null, today = getTodayDateKey } 
       origin: creds || isAllowedOrigin(origin) ? (origin || true) : false,
       credentials: creds,
       allowedHeaders: ['Content-Type', 'X-Game-Token'],
-      methods: ['POST'],
+      methods: ['GET', 'POST'],
     });
   }));
   router.use(express.json({ limit: '16kb', type: ['application/json', 'text/plain'] }));
 
   const startLimiter = rateLimit({ windowMs: 60 * 60 * 1000, limit: 60, standardHeaders: 'draft-7', legacyHeaders: false });
   const moveLimiter = rateLimit({ windowMs: 60 * 1000, limit: 90, standardHeaders: 'draft-7', legacyHeaders: false });
+
+  const listLimiter = rateLimit({ windowMs: 60 * 1000, limit: 120, standardHeaders: 'draft-7', legacyHeaders: false });
+  const leaderboard = createLeaderboard(pool, { auth, archive });
+  if (archive) archive.onSaved = (record) => { if (record.mode === 'daily') leaderboard.changed('play', record.dailyDate); };
 
   // Who's signed in, or null. Their cookie only counts from the Whiffers sites.
   async function userIdOf(req) {
@@ -84,7 +94,9 @@ export function createMiniRouter(pool, { auth = null, today = getTodayDateKey } 
 
   async function save(row, state, clientMoveId = null) {
     assertAllTiles(state);
-    return withRecap(await saveMini(pool, row, state, clientMoveId));
+    const saved = await saveMini(pool, row, state, clientMoveId);
+    if (saved?.counts) leaderboard.changed('starter', state.day);
+    return withRecap(saved);
   }
 
   // A finished game's top words, once Go has answered.
@@ -103,6 +115,33 @@ export function createMiniRouter(pool, { auth = null, today = getTodayDateKey } 
       next(err);
     }
   };
+
+  // A real day, not in the future.
+  const pastDay = (key) => {
+    if (typeof key !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(key) || key > today()) throw bad();
+    const at = new Date(`${key}T12:00:00Z`);
+    if (Number.isNaN(at.getTime()) || at.toISOString().slice(0, 10) !== key) throw bad();
+    return key;
+  };
+  const gameOf = (req) => {
+    const game = req.query.game ?? 'play';
+    if (!GAMES.includes(game)) throw bad();
+    return game;
+  };
+  router.get('/leaderboard', listLimiter, route(async (req, res) => {
+    const game = gameOf(req);
+    const { week, date } = req.query;
+    const day = pastDay(week ?? date ?? today());
+    const userId = await userIdOf(req);
+    res.set('Cache-Control', 'no-store');
+    res.json(await leaderboard[week === undefined ? 'day' : 'week'](game, day, userId));
+  }));
+  router.get('/leaderboard/top', listLimiter, route(async (req, res) => {
+    const game = gameOf(req);
+    const userId = await userIdOf(req);
+    res.set('Cache-Control', 'no-store');
+    res.json(await leaderboard.top(game, today(), userId));
+  }));
 
   router.post('/', startLimiter, route(async (req, res) => {
     const deal = dealFor(req.body?.date, today());
