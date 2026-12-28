@@ -58,6 +58,8 @@ export function toClientSnapshot(gameId, version, state, opts = {}) {
     opponentMood: state.opponentMood,
     // Who used help this game (games/cheese.js).
     cheese: { you: !!state.cheese?.[me], opponent: !!state.cheese?.[opp] },
+    // The Daily: you'd already finished one that day (games/routes.js).
+    replay: !!state.replay,
     // Off the record (games/archive.js): no stats, no cheese shown.
     offRecord: !!state.offRecord,
     // Coach (games/coach.js): your mulligans, and what he said if he stopped you.

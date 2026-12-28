@@ -42,7 +42,7 @@ import { MAX_ACTIVE_GAMES, maxGamesFor, tooManyGames } from './slots.js';
 import { timeLeft as mpTimeLeft } from '../mp/clock.js';
 import { classicDeal, dailyDeal, isDailyAvailable, isPlayableDailyDate } from './daily.js';
 import { isValidWord, SUPPORTED_GAME_LEXICONS } from './dictionary.js';
-import { insertGame, loadGame, saveGame, markGameCheese, findActiveGamesForUser } from './repo.js';
+import { insertGame, loadGame, saveGame, markGameCheese, findActiveGamesForUser, findUnfinishedDaily } from './repo.js';
 import { markCheese } from './cheese.js';
 import { archiveBotGame } from './abandoned.js';
 import { parseClockSettings, newBotClock, isOutOfTime, settleClock, endOnTime, botClockView } from './botClock.js';
@@ -345,6 +345,17 @@ export function createGamesRouter(pool, { auth = null, archive = null, slots = n
     return going;
   }
 
+  // Whether they've already finished a day's Daily, so this one won't be on
+  // the leaderboard. Only for the line on the end screen: never stops a game.
+  async function finishedDailyBefore(userId, date) {
+    try {
+      return (await archive?.dailiesBetween(date, date) ?? []).some((g) => g.userId === userId);
+    } catch (err) {
+      console.error('Checking for an earlier Daily failed:', err.message);
+      return false;
+    }
+  }
+
   const createLimiter = rateLimit({ windowMs: 60 * 60 * 1000, limit: 60, standardHeaders: 'draft-7', legacyHeaders: false });
   const moveLimiter = rateLimit({ windowMs: 60 * 1000, limit: 90, standardHeaders: 'draft-7', legacyHeaders: false });
 
@@ -429,6 +440,17 @@ export function createGamesRouter(pool, { auth = null, archive = null, slots = n
         if (going >= player.maxGames) throw new HttpError(409, tooManyGames(player.maxGames));
       }
 
+      // Your Daily for this day is still going: back to that one. Your first
+      // finished game is the one on the leaderboard, so a second can't be
+      // finished ahead of it. One that ran out of time ends here instead.
+      // No token: it opens by your sign-in.
+      if (player && mode === 'daily') {
+        for (let row; (row = await findUnfinishedDaily(pool, player.userId, date));) {
+          if (isOutOfTime(row.state, Date.now()) && (await endOnTimeAndSave(row)).state.ended) continue;
+          return res.json({ gameId: row.id, state: toClientSnapshot(row.id, row.version, row.state) });
+        }
+      }
+
       // Coach: Classic against a bot, signed in, and counted per day. A
       // rematch past the day's allowance just goes ahead without him.
       let coached = req.body?.coach === true;
@@ -455,6 +477,7 @@ export function createGamesRouter(pool, { auth = null, archive = null, slots = n
       }
 
       let state = createState({ mode, lexicon, opponentId: opponent, dailyDate: date, ...deal });
+      if (player && mode === 'daily') state.replay = await finishedDailyBefore(player.userId, date);
       if (coached) state.coach = newCoach();
       // Your clock, kept here (games/botClock.js). If Wally moves first it
       // starts when his move is saved.

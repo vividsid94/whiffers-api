@@ -157,3 +157,29 @@ test('friend games and open invites count toward the 3 and are listed', async ()
     assert.equal(over.body.error, 'too_many_games');
   } finally { server.close(); }
 });
+
+test('the Daily: starting it again goes back to the one still going', async () => {
+  const srv = await startServer();
+  const daily = (user, dailyDate = '2026-10-15') => srv.create(user, { mode: 'daily', dailyDate });
+  try {
+    const first = await daily('u-sid');
+    assert.equal(first.status, 201);
+    assert.equal(first.body.state.replay, false);
+    const again = await daily('u-sid');
+    assert.equal(again.status, 200);
+    assert.equal(again.body.gameId, first.body.gameId);
+    // Another day, another player and guests get their own.
+    assert.equal((await daily('u-sid', '2026-10-16')).status, 201);
+    assert.equal((await daily('u-amy')).status, 201);
+    assert.equal((await daily(null)).status, 201);
+    assert.equal((await daily(null)).status, 201);
+    // Out of time: it ends as a loss on time, and a new one is a replay.
+    const row = srv.pool.rows.get(first.body.gameId);
+    row.state.currentPlayer = 1;
+    row.state.clock = { ...row.state.clock, turnStartedAt: Date.now() - 24 * 60 * MINUTE };
+    const next = await daily('u-sid');
+    assert.equal(next.status, 201);
+    assert.equal(next.body.state.replay, true);
+    assert.equal(row.state.endReason, 'timeout');
+  } finally { srv.close(); }
+});

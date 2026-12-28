@@ -59,6 +59,11 @@ export function createFakePool() {
         row.cheeseKept = row.state.cheese;
         return { rows: [], rowCount: 1 };
       }
+      if (s.startsWith("SELECT id, state, version, user_id, user_name FROM games WHERE status = 'active' AND user_id = $1 AND mode = 'daily'")) {
+        const [userId, dailyDate] = params;
+        const row = [...rows.values()].find((r) => r.status === 'active' && r.user_id === userId && r.mode === 'daily' && r.daily_date === dailyDate);
+        return { rows: row ? [{ ...row, state: jsonClone(row.state) }] : [] };
+      }
       if (s.startsWith('SELECT id, state, version, user_id, user_name, mode, opponent_id FROM games')) {
         const [userId] = params;
         const mine = [...rows.values()]

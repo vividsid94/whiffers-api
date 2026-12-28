@@ -135,6 +135,18 @@ export async function findActiveGamesForUser(pool, userId) {
   return rows;
 }
 
+// A signed-in player's unfinished Daily for a day (the first, if there are
+// several from before starting again went back to it), or null.
+export async function findUnfinishedDaily(pool, userId, dailyDate) {
+  const { rows } = await pool.query(
+    `SELECT id, state, version, user_id, user_name FROM games
+     WHERE status = 'active' AND user_id = $1 AND mode = 'daily' AND daily_date = $2
+     ORDER BY created_at LIMIT 1`,
+    [userId, dailyDate],
+  );
+  return rows[0] ?? null;
+}
+
 // One game by id, for a replay (games/replays.js) - no token needed, so
 // only an ended game is ever used from it.
 export async function getGameForReplay(pool, id) {
