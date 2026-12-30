@@ -72,7 +72,7 @@ const extraOrigins = (process.env.ALLOWED_ORIGINS || '').split(',').map(s => s.t
 export function isAllowedOrigin(origin) {
   if (!origin) return true; // same-origin, curl, server-to-server
   if (extraOrigins.includes(origin)) return true;
-  return /^https:\/\/([a-z0-9-]+\.)?(whiffers230|tileturnover)\.com$/.test(origin)
+  return /^https:\/\/([a-z0-9-]+\.)?(whiffers\.io|whiffers230\.com|tileturnover\.com)$/.test(origin)
     || /^https:\/\/[a-z0-9-]+\.up\.railway\.app$/.test(origin)
     || /^http:\/\/localhost:\d+$/.test(origin);
 }

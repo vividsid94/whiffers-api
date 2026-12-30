@@ -112,7 +112,7 @@ export function createAuth({ database, env = process.env }) {
     },
 
     advanced: {
-      // In production the site and API share whiffers230.com, so the session
+      // In production the site and API share a domain, so the session
       // cookie is set on the parent domain and both can see it.
       ...(env.AUTH_COOKIE_DOMAIN
         ? { crossSubDomainCookies: { enabled: true, domain: env.AUTH_COOKIE_DOMAIN } }
