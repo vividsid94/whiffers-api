@@ -1,6 +1,6 @@
 // Whiffers+ (PAYMENTS_PLAN.md). Every account has a plan: 'free' or 'plus'.
 // planUntil: when a paid plan runs out (set from Paddle's notifications,
-// once those exist); null = no end date (gifted by hand with
+// billing/subscriptions.js); null = no end date (gifted by hand with
 // scripts/plus.mjs). Neither can be set from the browser (auth.js).
 
 export const PLANS = ['free', 'plus'];

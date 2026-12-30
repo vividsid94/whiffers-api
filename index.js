@@ -26,6 +26,8 @@ import { finishTimedOutGames, playOverdueBotTurns } from './games/abandoned.js';
 import { preloadDictionaries } from './games/dictionary.js';
 import { createAuth } from './auth/auth.js';
 import { mountAuth, isAuthPath, ensureAuthSchema } from './auth/mount.js';
+import { mountBilling } from './billing/routes.js';
+import { ensureBillingSchema } from './billing/subscriptions.js';
 import { createDefsRouter, createPgDefs, ensureDefsSchema, loadDefsIfStale } from './defs/defs.js';
 
 const PORT = process.env.PORT || 4000;
@@ -102,6 +104,11 @@ async function ensureSchema() {
   } catch (err) {
     console.error('Schema check failed (mini_games table):', err.message);
   }
+  try {
+    await ensureBillingSchema(pool);
+  } catch (err) {
+    console.error('Schema check failed (paddle tables):', err.message);
+  }
 }
 
 // 500s log the real error here and send the caller only a request id -
@@ -163,8 +170,11 @@ app.set('trust proxy', 1);
 const auth = process.env.BETTER_AUTH_SECRET ? createAuth({ database: pool }) : null;
 // Finished games with a signed-in player, kept for their game history.
 const archive = createPgArchive(pool);
-if (auth) mountAuth(app, auth, process.env, { archive, minis: (userId) => countedMinis(pool, userId) });
-else console.warn('BETTER_AUTH_SECRET not set - accounts are off');
+if (auth) {
+  mountAuth(app, auth, process.env, { archive, minis: (userId) => countedMinis(pool, userId) });
+  // Whiffers+ payments (billing/). Off until the PADDLE_ variables are set.
+  mountBilling(app, { db: pool, auth });
+} else console.warn('BETTER_AUTH_SECRET not set - accounts are off');
 
 // /games has its own CORS allowlist, body limit and rate limits
 // (games/routes.js), and the account routes have theirs (above); everything

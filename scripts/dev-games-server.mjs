@@ -40,6 +40,11 @@ const app = express();
 const archive = createMemoryArchive();
 const { ensureMiniSchema, countedMinis } = await import('../mini/repo.js');
 mountAuth(app, auth, process.env, { archive, minis: (userId) => countedMinis(pglite, userId) });
+// Whiffers+ payments, when the PADDLE_ variables are set (billing/).
+const { mountBilling } = await import('../billing/routes.js');
+const { ensureBillingSchema } = await import('../billing/subscriptions.js');
+await ensureBillingSchema(pglite);
+mountBilling(app, { db: pglite, auth });
 const gamesPool = createFakePool();
 const mpStore = createMemoryStore();
 const { createSlots } = await import('../games/slots.js');
