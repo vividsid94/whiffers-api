@@ -56,7 +56,7 @@ import { createMemoryUsage } from '../engine/usage.js';
 import { hasPlus } from '../auth/plan.js';
 import {
   createDrawbackState, applyOpeningDeal, prepareHumanTurn, applyHumanDrawbackPlay, applyHumanDrawbackExchange,
-  afterDrawbackMove, DrawbacksUnavailableError, DRAWBACK_IDS,
+  afterDrawbackMove, DrawbacksUnavailableError, DRAWBACK_IDS, canFace,
 } from './drawbacks.js';
 
 const MODES = ['classic', 'daily', 'drawbacks', 'inch', 'bs'];
@@ -185,7 +185,9 @@ function parseDrawbackPicks(raw) {
     if (!DRAWBACK_IDS.includes(v)) throw bad('unknown drawback id');
     return v;
   };
-  return { player: pick(raw.player), wally: pick(raw.wally) };
+  const picks = { player: pick(raw.player), wally: pick(raw.wally) };
+  if (!canFace(picks.player, picks.wally)) throw bad("Those two drawbacks can't face each other");
+  return picks;
 }
 
 function moveErrorToHttp(err, snapshot) {

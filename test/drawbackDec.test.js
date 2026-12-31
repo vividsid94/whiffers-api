@@ -2,12 +2,12 @@
 // checked without Go.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { devilTurnsLeft, endPenaltyOf, createDrawbackState, minefieldLosses } from '../games/drawbacks.js';
+import { devilTurnsLeft, endPenaltyOf, canFace, createDrawbackState, minefieldLosses } from '../games/drawbacks.js';
 import { createState } from '../games/engine.js';
 import { origPool } from '../rules/staticData.js';
 import { toClientSnapshot } from '../games/view.js';
 
-const turns = (...obeyed) => obeyed.map((o) => ({ player: 1, ...(o ? { obeyedDevil: true } : {}) }));
+const turns = (...obeyed) => obeyed.map((o) => ({ player: 1, type: 'play', ...(o ? { obeyedDevil: true } : {}) }));
 
 test('Devil: due every 4th turn; obeying on time starts a fresh 4', () => {
   assert.equal(devilTurnsLeft([], 1), 3);
@@ -21,8 +21,11 @@ test('Devil: obeying early adds 4 to the count', () => {
   assert.equal(devilTurnsLeft(turns(true), 1), 6);
 });
 
-test('Devil: a pass on the due turn keeps it due', () => {
-  assert.equal(devilTurnsLeft(turns(false, false, false, false), 1), 0);
+test('Devil: exchanging and passing leave the count alone', () => {
+  const rest = [{ player: 1, type: 'exchange' }, { player: 1, type: 'pass' }];
+  assert.equal(devilTurnsLeft(rest, 1), 3);
+  assert.equal(devilTurnsLeft([...turns(false), ...rest], 1), 2);
+  assert.equal(devilTurnsLeft([...turns(false, false, false), ...rest], 1), 0);
   // The other player's turns and the step-in opener don't count.
   assert.equal(devilTurnsLeft([{ player: 2 }, { player: 0, stepIn: true }], 1), 3);
 });
@@ -32,28 +35,46 @@ function game(picks) {
   return { ...state, drawbacks: createDrawbackState(picks) };
 }
 
-test('Chromophobia: 10 per uncovered bonus square; covering one takes 10 off', () => {
+test('Pairs that can\'t face each other are never dealt', () => {
+  const never = [[69, 103], [69, 104], [9, 3], [9, 15], [9, 41], [9, 58]];
+  for (const [a, b] of never) {
+    assert.equal(canFace(a, b), false);
+    assert.equal(canFace(b, a), false);
+  }
+  assert.ok(canFace(9, 69));
+  assert.ok(canFace(undefined, 9));
+  for (let i = 0; i < 3000; i++) {
+    for (const picks of [{}, { player: 9 }, { wally: 69 }]) {
+      const { ids } = createDrawbackState(picks);
+      assert.ok(canFace(ids[1], ids[2]));
+      if (picks.player) assert.equal(ids[1], 9);
+      if (picks.wally) assert.equal(ids[2], 69);
+    }
+  }
+});
+
+test('Chromophobia: 5 per uncovered bonus square; covering one takes 5 off', () => {
   const s = game({ player: 68, wally: 1 });
   const all = endPenaltyOf(s, 1);
-  assert.equal(all % 10, 0);
-  assert.ok(all >= 600);
+  assert.equal(all % 5, 0);
+  assert.ok(all >= 300);
   const board = s.board.map(r => [...r]);
   board[0][0] = 'A'; // a TWS
-  assert.equal(endPenaltyOf({ ...s, board }, 1), all - 10);
+  assert.equal(endPenaltyOf({ ...s, board }, 1), all - 5);
   assert.equal(endPenaltyOf(s, 2), 0);
 });
 
-test('Blast Door: 8 marked squares (never the centre), 50 each until covered', () => {
+test('Blast Door: 10 marked squares (never the centre), 25 each until covered', () => {
   const s = game({ player: 70, wally: 1 });
   const marked = s.drawbacks.marked[1];
-  assert.equal(marked.length, 8);
+  assert.equal(marked.length, 10);
   assert.ok(!marked.some(([r, c]) => r === 7 && c === 7));
-  assert.equal(endPenaltyOf(s, 1), 400);
+  assert.equal(endPenaltyOf(s, 1), 250);
   const board = s.board.map(r => [...r]);
   board[marked[0][0]][marked[0][1]] = 'Z';
-  assert.equal(endPenaltyOf({ ...s, board }, 1), 350);
+  assert.equal(endPenaltyOf({ ...s, board }, 1), 225);
   // Only the holder sees them.
-  assert.equal(toClientSnapshot('g', 1, s).drawbacks.marked.length, 8);
+  assert.equal(toClientSnapshot('g', 1, s).drawbacks.marked.length, 10);
 });
 
 test('Divine Gift: your own gifted points stay hidden from you until the end', () => {

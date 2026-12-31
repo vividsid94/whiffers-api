@@ -91,11 +91,11 @@ const GOOSE_EGGS = 2;
 const VALUED = new Set([REGICIDE, DECAY, GOOSE_EGG]);
 const LETTER_OF_THE_LAW = 67;
 const CHROMOPHOBIA = 68;
-const CHROMOPHOBIA_COST = 10;
+const CHROMOPHOBIA_COST = 5;
 const DIVINE_GIFT = 69;
 const BLAST_DOOR = 70;
-const BLAST_DOOR_SQUARES = 8;
-const BLAST_DOOR_COST = 50;
+const BLAST_DOOR_SQUARES = 10;
+const BLAST_DOOR_COST = 25;
 const SANDBAG = 71;
 const BUDGET_SHORTAGE = 103;
 const BUDGET_SHORTAGE_REDUX = 104;
@@ -171,9 +171,24 @@ function rollMarked(n) {
 // picks: { player, wally } - a forced drawback id for either side (the
 // start screen's Testing picker), else random. Both sides draw
 // independently, so they can get the same one.
+// Drawbacks that can't face each other, whoever holds which (Kevin). Keep in
+// step with whiffers/src/data/drawbacks.js.
+const VERVAIN = 9;
+const EXCLUDED_PAIRS = [
+  [DIVINE_GIFT, BUDGET_SHORTAGE], [DIVINE_GIFT, BUDGET_SHORTAGE_REDUX],
+  // Vervain (lose if they bingo) against someone who can't, or almost can't:
+  // Hippo, Modesty, Short-handed, Megalophobia.
+  ...[3, 15, 41, 58].map((id) => [VERVAIN, id]),
+];
+export const canFace = (a, b) => !EXCLUDED_PAIRS.some(([x, y]) => (a === x && b === y) || (a === y && b === x));
+
 export function createDrawbackState(picks = {}) {
-  const pick = (id) => (DRAWBACK_IDS.includes(id) ? id : DRAWBACK_IDS[randomInt(DRAWBACK_IDS.length)]);
-  const ids = { 1: pick(picks.player), 2: pick(picks.wally) };
+  const forced = { 1: picks.player, 2: picks.wally };
+  const deal = (p) => (DRAWBACK_IDS.includes(forced[p]) ? forced[p] : DRAWBACK_IDS[randomInt(DRAWBACK_IDS.length)]);
+  let ids = { 1: deal(1), 2: deal(2) };
+  // Deal again until they can meet. Two forced ones never change: routes.js
+  // refuses those.
+  while (!canFace(ids[1], ids[2]) && !(ids[1] === forced[1] && ids[2] === forced[2])) ids = { 1: deal(1), 2: deal(2) };
   return {
     ids,
     zones: [1, 2].filter(p => ids[p] === MINEFIELD).map(rollZone),
@@ -494,6 +509,7 @@ export function toSimTurns(history) {
     type: h.type,
     word: h.words?.[0] ?? '',
     score: h.score,
+    giftBonus: h.giftBonus ?? 0,
     direction: h.direction ?? '',
     tiles: h.simTiles ?? h.placed.map(t => ({ ...t, isNew: true })),
     rackBefore: h.rack ?? '',
@@ -530,15 +546,15 @@ function movesRequest(state, player, extra = {}) {
 }
 
 // Devil On Your Shoulder: how many more of the player's turns until the
-// devil must be obeyed - 0 means this one. Every turn takes one off; playing
+// devil must be obeyed - 0 means this one. Every play takes one off; playing
 // the devil's move (entries flagged obeyedDevil) adds DEVIL_CYCLE back, so
 // obeying on the due turn starts a fresh cycle and obeying early banks the
-// turns that were left (Kevin, 2026-12-18). A pass on the due turn doesn't
-// obey, so it stays due. Same count as simulate.go's devilLeft.
+// turns that were left (Kevin, 2026-12-18). Exchanging or passing doesn't
+// touch the count, so a due turn stays due. Same count as simulate.go's devilLeft.
 export function devilTurnsLeft(history, player) {
   let left = DEVIL_CYCLE - 1;
   for (const h of history) {
-    if (h.player !== player || h.stepIn) continue;
+    if (h.player !== player || h.stepIn || h.type !== 'play') continue;
     left = Math.max(0, left - 1 + (h.obeyedDevil ? DEVIL_CYCLE : 0));
   }
   return left;
