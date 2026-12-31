@@ -753,7 +753,7 @@ export function createGamesRouter(pool, { auth = null, archive = null, slots = n
     }
   });
 
-  // You opened help mid-game (Word Lookup, Ask Wally, Ask Wilma, Analysis):
+  // You opened help mid-game (Word Lookup, Ask Wally, Analysis):
   // the game is cheese. Nothing happens once it's over.
   router.post('/:id/cheese', moveLimiter, async (req, res, next) => {
     try {

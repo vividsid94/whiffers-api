@@ -103,6 +103,6 @@ test('simulations are rate-limited per person', async () => {
     assert.equal(last.status, 429);
     assert.equal((await last.json()).error, 'too_many_requests');
     // Other calls have their own allowance.
-    assert.equal((await srv.call('/bulk-move-gen', {}, 'u-sid')).status, 200);
+    assert.equal((await srv.call('/analyze', {}, 'u-sid')).status, 200);
   } finally { srv.close(); }
 });

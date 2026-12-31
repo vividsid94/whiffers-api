@@ -145,7 +145,7 @@ export function createFilmRouter({ auth = null, archive = null, run = playFilmTu
           const seat = state.currentPlayer;
           const asked = Date.now();
           // The list shows at once; the numbers fill in batch by batch
-          // (like Ask Wilma (defense)) until every move has SIMS racks.
+          // (like Analysis) until every move has SIMS racks.
           // Same moves, same order every call.
           const waiting = { turn: film.events.length, candidates: result.ask.candidates, simming: !!result.ask.simBatch, sims: 0, of: SIMS };
           film.waiting = waiting;

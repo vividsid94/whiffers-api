@@ -12,8 +12,9 @@
 // Whiffers+ (PAYMENTS_PLAN.md): gates may need 'plus'; some features have a
 // daily allowance (gates.js DAILY, counted in engine/usage.js), refused with
 // 429 { error: 'daily_limit' }; a Sandbox run has a games-per-run ceiling.
-// Lane isolation (/engine/lane-isolation) runs the simulation and matches
-// the lane here, returning only the result (engine/lane.js).
+// Analysis's sim (/engine/analyze) is rewritten on the way through: the list of
+// the opponent's replies, which Lane Iso is made from, is only asked for on
+// Whiffers+, so a browser can't get it any other way.
 
 import express from 'express';
 import cors from 'cors';
@@ -26,7 +27,7 @@ import { isAllowedOrigin } from '../games/routes.js';
 import { ENGINE_CALLS, meetsGate, DAILY, SANDBOX_GAMES, tierFor } from './gates.js';
 import { hasPlus } from '../auth/plan.js';
 import { createMemoryUsage } from './usage.js';
-import { parseLane, laneResult, MAX_LANE_ITERATIONS } from './lane.js';
+import { createSeenPositions, positionKey } from './positions.js';
 
 // Long enough for a 500-game Sandbox series.
 const RELAY_TIMEOUT_MS = 5 * 60 * 1000;
@@ -34,7 +35,7 @@ const RELAY_TIMEOUT_MS = 5 * 60 * 1000;
 // Per person (signed in) or address (guest), per 10 minutes. Simulations
 // are the heavy ones; analysis and the solver fire once per move or so.
 const WINDOW_MS = 10 * 60 * 1000;
-const LIMITS = { 'simulate-series': 30, 'champ-moves': 60, 'endgame-run': 60, 'lane-isolation': 60 };
+const LIMITS = { 'simulate-series': 30, analyze: 90, 'endgame-run': 60 };
 const DEFAULT_LIMIT = 600;
 
 const SIGN_IN_REASONS = {
@@ -44,12 +45,11 @@ const SIGN_IN_REASONS = {
   analysis: 'Sign in to use Analysis',
   sandbox: 'Sign in to use the Sandbox',
   bringItToBoard: 'Sign in to play Bring It to the Board',
-  askWilma: 'Sign in to ask Wilma',
-  defense: 'Defensive metrics come with Whiffers+',
+  defense: 'Lane Iso and Worst case come with Whiffers+',
 };
 
 // What a day's allowance is called, for the refusal ("today's 5 ...").
-const DAILY_NOUNS = { askWilma: 'Ask Wilma runs', endgamePuzzles: 'Endgame puzzles', sandbox: 'Sandbox runs' };
+const DAILY_NOUNS = { analysis: 'positions simmed in Analysis', endgamePuzzles: 'Endgame puzzles', sandbox: 'Sandbox runs' };
 
 function dailyLimitBody(gate, limit, tier, user) {
   // Free: Whiffers+ lifts it. Whiffers+ at its fair-use ceiling, or on a CSW
@@ -74,6 +74,7 @@ const parseBody = (text) => { try { const b = JSON.parse(text); return b && type
 // opts.goUrl / opts.fetchImpl: for tests.
 export function createEngineRouter({ auth = null, usage = createMemoryUsage(), dailyLimits = true, goUrl = GO_SERVICE_URL, fetchImpl = fetch, rateLimits = true } = {}) {
   const router = express.Router();
+  const seen = createSeenPositions();
 
   // Cookies only from the Whiffers sites (as for /games).
   router.use(cors((req, cb) => {
@@ -136,6 +137,12 @@ export function createEngineRouter({ auth = null, usage = createMemoryUsage(), d
       }
       const daily = DAILY[gate];
       if (!daily || daily.call !== call || daily[tier] == null) return next();
+      let position = null;
+      if (gate === 'analysis') {
+        if (body.repliesOnly) return next();
+        position = positionKey(body);
+        if (seen.has(req.engineUser.id, position)) return next();
+      }
       try {
         if (await usage.take(req.engineUser.id, gate, daily[tier]) == null) {
           return res.status(429).json(dailyLimitBody(gate, daily[tier], tier, req.engineUser));
@@ -145,7 +152,8 @@ export function createEngineRouter({ auth = null, usage = createMemoryUsage(), d
         return res.status(503).json({ error: 'engine_unavailable' });
       }
       // Given back if the call fails (the relay below).
-      req.usageTaken = gate;
+      req.usageTaken = { gate, position };
+      if (position) seen.add(req.engineUser.id, position);
       return next();
     };
     if (!rateLimits) return afterRate();
@@ -154,40 +162,16 @@ export function createEngineRouter({ auth = null, usage = createMemoryUsage(), d
 
   const giveBack = (req) => {
     if (!req.usageTaken) return;
-    const gate = req.usageTaken;
+    const { gate, position } = req.usageTaken;
     req.usageTaken = null;
+    if (position) seen.forget(req.engineUser.id, position);
     usage.giveBack(req.engineUser.id, gate).catch((err) => console.error('[engine] usage give-back failed:', err.message));
   };
 
-  // Lane isolation: bulk-move-gen with every reply's details, matched to the
-  // lane here; only the result goes back.
-  router.post('/lane-isolation', (req, res, next) => { req.params.call = 'lane-isolation'; next(); }, check(() => ['defense']), async (req, res) => {
-    const body = parseBody(req.body);
-    const lane = parseLane(body.lane);
-    if (!lane) return res.status(400).json({ error: 'bad_lane' });
-    const minScore = Number.isFinite(Number(body.minScore)) && body.minScore !== '' && body.minScore != null ? Number(body.minScore) : null;
-    const iterations = Math.max(1, Math.min(MAX_LANE_ITERATIONS, Math.floor(Number(body.iterations) || 200)));
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), RELAY_TIMEOUT_MS);
-    res.on('close', () => { if (!res.writableEnded) controller.abort(); });
-    try {
-      const upstream = await fetchImpl(`${goUrl}/bulk-move-gen`, {
-        method: 'POST',
-        headers: goHeaders(),
-        body: JSON.stringify({ board: body.board, tilePool: body.tilePool, iterations, includeMoveDetails: true, lexicon: body.lexicon }),
-        signal: controller.signal,
-      });
-      if (!upstream.ok) return res.status(upstream.status).json({ error: 'engine_error' });
-      const data = await upstream.json();
-      return res.json(laneResult(data.iterationDetails, lane, minScore));
-    } catch (err) {
-      if (!res.headersSent && !res.destroyed) res.status(controller.signal.aborted ? 504 : 502).json({ error: 'engine_unavailable' });
-      console.error('[engine] lane-isolation failed:', err.message);
-      return undefined;
-    } finally {
-      clearTimeout(timer);
-    }
-  });
+  const relayBody = (req) => {
+    if (req.params.call !== 'analyze') return typeof req.body === 'string' && req.body ? req.body : '{}';
+    return JSON.stringify({ ...parseBody(req.body), withReplies: meetsGate('defense', req.engineUser) });
+  };
 
   router.post('/:call', check((call) => ENGINE_CALLS[call]), async (req, res) => {
     const controller = new AbortController();
@@ -199,7 +183,7 @@ export function createEngineRouter({ auth = null, usage = createMemoryUsage(), d
       upstream = await fetchImpl(`${goUrl}/${req.params.call}`, {
         method: 'POST',
         headers: goHeaders(),
-        body: typeof req.body === 'string' && req.body ? req.body : '{}',
+        body: relayBody(req),
         signal: controller.signal,
       });
     } catch (err) {
