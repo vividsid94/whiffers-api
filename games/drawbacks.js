@@ -36,6 +36,11 @@
 //   marked: { [holder]: [[r, c]] } Blast Door's 8 squares (shown to their holder)
 //   giftPoints: { 1, 2 }           Divine Gift: points a player has really scored
 //                                  but doesn't see until the end (the opponent's gift)
+//   burned: { [holder]: [[r, c]] } Scorched Earth's squares, off-limits to the
+//                                  holder for good (the opponent isn't told)
+//   bombs: { [holder]: [[r, c]] }  Demolition Derby's bombs. Nobody is told where;
+//                                  the holder sees how many
+//   squareTurn                     the turn those two were last added to
 //   endPenalties: { 1, 2 }         Chromophobia / Blast Door: points taken at game end
 // }
 
@@ -45,7 +50,7 @@ import { alphabetizeRack, removeTilesByCount } from '../rules/rack.js';
 import { letterScores } from '../rules/scoreFunctions.js';
 import { PREMIUM_GRID } from '../rules/staticData.js';
 import {
-  applyBotMove, applyExchange, applyPass, applyHumanPlay, finalizeDrawbackLoss, finalizeNow, MoveError,
+  afterScorelessTurn, applyBotMove, applyExchange, applyPass, applyHumanPlay, finalizeDrawbackLoss, finalizeNow, MoveError,
 } from './engine.js';
 
 // Every drawback the Go registry has: the original #1-#40, plus the new ones
@@ -62,6 +67,7 @@ export const DRAWBACK_IDS = [
   // Kevin's December batch: 105 = Bing0 (#0), 103/104 = Budget Shortage
   // (#101/#102) - see drawbacks.go.
   65, 66, 67, 68, 69, 70, 71, 103, 104, 105,
+  73, 74, 75, 76, // Kevin, 2026-12-31
 ];
 const QUOTA = 14;
 const SHIFTING_SANDS = 7;
@@ -94,10 +100,15 @@ const SANDBAG = 71;
 const BUDGET_SHORTAGE = 103;
 const BUDGET_SHORTAGE_REDUX = 104;
 const BING0 = 105;
+const SCORCHED_EARTH = 73;
+const SCORCHED_SQUARES = 2;
+const DEMOLITION_DERBY = 74;
+const DEAD_WEIGHT = 75;
+const FOXBLOCK = 76;
 // Drawbacks whose score cut would give the drawback away - the holder's
 // board shows normal scores to their opponent until the game ends (Wally in
 // bot games, either player in multiplayer).
-const HIDDEN_SCORE_CUTS = new Set([17, 48, 55, REGICIDE, DECAY, GOOSE_EGG, SANDBAG, BUDGET_SHORTAGE, BUDGET_SHORTAGE_REDUX, BING0]);
+const HIDDEN_SCORE_CUTS = new Set([17, 48, 55, REGICIDE, DECAY, GOOSE_EGG, SANDBAG, BUDGET_SHORTAGE, BUDGET_SHORTAGE_REDUX, BING0, DEAD_WEIGHT]);
 // Demotion: each letter drops to the next in its chain (the last stays put),
 // a blank drops to S. Same as drawbacks.go demotionChains - keep in step.
 const DEMOTES_TO = { '?': 'S' };
@@ -186,7 +197,7 @@ export function applyOpeningDeal(state) {
     const { rack, changed } = unusualDraws(next.racks[p], [], []);
     next = { ...next, racks: { ...next.racks, [p]: alphabetizeRack(rack) }, drawbacks: { ...next.drawbacks, changed: { ...next.drawbacks.changed, [p]: changed } } };
   }
-  return startTurnValues(next);
+  return startTurnSquares(startTurnValues(next));
 }
 
 // Unusual: each drawn vowel (A E I O) becomes a U with UNUSUAL_CHANCE.
@@ -504,7 +515,7 @@ function movesRequest(state, player, extra = {}) {
     player,
     turns: toSimTurns(state.history),
     boardBeforeLastPlay: d.boardBeforeLastPlay ?? undefined,
-    blockedSquares: roll.blocked,
+    blockedSquares: roll.blocked ?? d.burned?.[player],
     quota: roll.quota,
     quadrant: roll.quadrant,
     flavor: roll.flavor,
@@ -580,8 +591,9 @@ function ghostly(state, player, move) {
 // `player`: the person to move (1 in bot games; either seat in multiplayer).
 export async function prepareHumanTurn(state, player = 1) {
   if (state.mode !== 'drawbacks' || state.ended || state.currentPlayer !== player) return state;
-  const next = ensureRolls(state);
+  let next = ensureRolls(state);
   try {
+    next = await rollFoxblock(next);
     const info = await postGo('/drawback-moves', movesRequest(next, player, { limit: 0 }));
     return {
       ...next,
@@ -621,6 +633,8 @@ export async function applyHumanDrawbackPlay(state, tiles, isValidWord, player =
   if (!judged.proposedAllowed || !judged.proposed) {
     throw new MoveError('invalid_move', judged.proposedReason || "Your drawback doesn't allow that move");
   }
+  const blown = blowUp(ready, player, tiles, judged.proposed.word);
+  if (blown) return blown;
   const scored = withGift(ghostly(ready, player, judged.proposed), judged.proposed);
   if (judged.devil && placedKey(judged.devil.tiles) === placedKey(judged.proposed.tiles)) scored.extra.obeyedDevil = true;
   // For changeValues. Never sent to either player (view.js lists what is).
@@ -658,7 +672,7 @@ export function hideScoreCut(next, player, move, scored) {
 // when he can, and never playing in his own Minefield zone), or passes when
 // nothing fits. Your zone is not his to know about.
 export async function runDrawbackBotTurn(state) {
-  const ready = ensureRolls(state);
+  const ready = await rollFoxblock(ensureRolls(state));
   const d = ready.drawbacks;
   const data = await postGo('/drawback-moves', movesRequest(ready, 2, {
     forBot: true, limit: 5, zones: d.zones.filter(z => z.holder === 2),
@@ -666,6 +680,9 @@ export async function runDrawbackBotTurn(state) {
   for (const move of data.moves ?? []) {
     try {
       if (move.isExchange) return applyExchange(ready, 2, move.exchangeTiles.split(''));
+      const placed = (move.tiles ?? []).filter(t => t.isNew).map(t => ({ ...t, letter: String(t.letter).toUpperCase() }));
+      const blown = blowUp(ready, 2, placed, move.word);
+      if (blown) return blown;
       const scored = withGift(ghostly(ready, 2, move), move);
       if (data.devil && placedKey(data.devil.tiles) === placedKey(move.tiles)) scored.extra.obeyedDevil = true;
       // A drawback that cuts his score (Nerf War, Can I Buy a Vowel, Ghostly
@@ -738,7 +755,104 @@ export async function afterDrawbackMove(before, after) {
     next = applyEndPenalties(next);
   }
   if (next.stepInPending && !next.ended) next = await stepIn(next);
-  return startTurnValues(next);
+  return startTurnSquares(startTurnValues(next));
+}
+
+// --- Squares (Scorched Earth, Demolition Derby, Foxblock) ---------------------
+
+function shuffled(list) {
+  const out = [...list];
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = randomInt(i + 1);
+    [out[i], out[j]] = [out[j], out[i]];
+  }
+  return out;
+}
+
+// n more random empty squares, never the centre (the opening play has to
+// cover it). Same as drawbacks_jan.go markEmptySquares.
+function addEmptySquares(board, squares, n) {
+  const taken = new Set(squares.map(String));
+  const free = [];
+  for (let r = 0; r < 15; r++) for (let c = 0; c < 15; c++) {
+    if (!(r === 7 && c === 7) && !isLetter(board[r][c]) && !taken.has(`${r},${c}`)) free.push([r, c]);
+  }
+  return [...squares, ...shuffled(free).slice(0, n)];
+}
+
+// At the start of a holder's turn: Scorched Earth marks 2 more squares (once
+// the opponent has had a turn), Demolition Derby hides another bomb. Bombs
+// the opponent has covered are gone. Runs once per turn.
+export function startTurnSquares(state) {
+  let d = state.drawbacks;
+  if (d.bombs) {
+    const bombs = {};
+    for (const [p, list] of Object.entries(d.bombs)) bombs[p] = list.filter(([r, c]) => !isLetter(state.board[r][c]));
+    d = { ...d, bombs };
+  }
+  const p = state.currentPlayer;
+  const turn = state.history.length;
+  if (!state.ended && d.squareTurn !== turn) {
+    if (d.ids[p] === SCORCHED_EARTH) {
+      const last = state.history.findLast(h => !h.stepIn);
+      if (last && last.player !== p) d = { ...d, squareTurn: turn, burned: { ...d.burned, [p]: addEmptySquares(state.board, d.burned?.[p] ?? [], SCORCHED_SQUARES) } };
+    }
+    if (d.ids[p] === DEMOLITION_DERBY) {
+      d = { ...d, squareTurn: turn, bombs: { ...d.bombs, [p]: addEmptySquares(state.board, d.bombs?.[p] ?? [], 1) } };
+    }
+  }
+  return d === state.drawbacks ? state : { ...state, drawbacks: d };
+}
+
+// Demolition Derby: a play that lands on one of its holder's bombs is blown
+// up - the turn is an exchange of its tiles instead (the opponent just sees
+// an exchange), whatever's left in the bag. null when it hits nothing.
+export function blowUp(state, player, tiles, word) {
+  const bombs = state.drawbacks.bombs?.[player] ?? [];
+  const on = ([r, c]) => tiles.some(t => t.row === r && t.col === c);
+  const hit = bombs.filter(on);
+  if (state.drawbacks.ids[player] !== DEMOLITION_DERBY || !hit.length) return null;
+  const letters = tiles.map(t => (t.isBlank ? '?' : t.letter));
+  const next = structuredClone(state);
+  // Too few left to swap: the tiles go in first, and you may draw them back.
+  const enough = next.bag.length >= letters.length;
+  if (!enough) next.bag = shuffled([...next.bag, ...letters]);
+  const drawn = next.bag.splice(0, letters.length);
+  if (enough) next.bag.push(...letters);
+  next.racks[player] = alphabetizeRack([...removeTilesByCount(state.racks[player], letters), ...drawn]);
+  next.drawbacks.bombs = { ...next.drawbacks.bombs, [player]: bombs.filter(b => !on(b)) };
+  next.history.push({
+    player,
+    type: 'exchange',
+    placed: [],
+    words: [],
+    score: 0,
+    total: next.scores[player],
+    rack: state.racks[player].join(''),
+    exchanged: letters,
+    blownUp: { word, squares: hit },
+  });
+  return afterScorelessTurn(next, player);
+}
+
+// Foxblock: this turn's squares - where the top play of a random rack from
+// the unseen tiles (the bag and the opponent's rack) would put its tiles,
+// less the centre. Kept with the turn's other rolls. On your own turn, if Go
+// can't be reached, nothing is blocked (prepareHumanTurn).
+async function rollFoxblock(state) {
+  const p = state.currentPlayer;
+  const turnIndex = state.history.length;
+  if (state.ended || state.drawbacks.ids[p] !== FOXBLOCK || state.drawbacks.rolls[turnIndex]) return state;
+  const unseen = [...state.bag, ...state.racks[p === 1 ? 2 : 1]];
+  const data = await postGo('/generate-moves', {
+    board: buildBoardForRequest(state.board, state.blankTiles),
+    rack: shuffled(unseen).slice(0, 7).join(''),
+    // Under 7: word plays only, no exchanges.
+    topN: 1, poolSize: Math.min(6, state.bag.length), lexicon: state.lexicon,
+  });
+  const play = (data.moves ?? []).find(m => !m.isExchange && m.tiles?.length > 0);
+  const blocked = (play?.tiles ?? []).filter(t => t.isNew && !(t.row === 7 && t.col === 7)).map(t => [t.row, t.col]);
+  return { ...state, drawbacks: { ...state.drawbacks, rolls: { ...state.drawbacks.rolls, [turnIndex]: { blocked } } } };
 }
 
 // Chromophobia / Blast Door: what the holder loses once the game is over -

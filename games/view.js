@@ -117,6 +117,10 @@ function toClientDrawbacks(state, me, revealOpponent) {
     // Blast Door: your marked squares (both players' once the game ends).
     marked: d.marked?.[me] ?? [],
     opponentMarked: revealOpponent ? (d.marked?.[opp] ?? []) : [],
+    // Scorched Earth: your off-limits squares. Demolition Derby: how many
+    // bombs are waiting for you, never where.
+    burned: d.burned?.[me] ?? [],
+    bombCount: (d.bombs?.[me] ?? []).length,
     // Divine Gift: at game end, the points each side was given.
     giftPoints: state.ended ? { mine: d.giftPoints?.[me] ?? 0, theirs: d.giftPoints?.[opp] ?? 0 } : null,
     // Chromophobia / Blast Door: what each side lost at game end.
@@ -178,6 +182,7 @@ function toClientHistoryEntry(h, state, me, reveal, hiddenSoFar = 0) {
   if (!isOpp || reveal) {
     if (h.rack !== undefined) entry.rack = h.rack;
     if (h.exchanged) entry.exchanged = h.exchanged;
+    if (h.blownUp) entry.blownUp = h.blownUp; // Demolition Derby: the word that hit a bomb
   }
   if (h.type === 'exchange') entry.exchangedCount = h.exchanged.length;
   // BS: the claim and how it was decided. Everything here was flipped face
