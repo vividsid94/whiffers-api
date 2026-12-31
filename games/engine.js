@@ -304,12 +304,15 @@ function finalize(next, endReason) {
     next.final = { player1Score: next.scores[1], player2Score: next.scores[2], winner: resigner === 1 ? 'bot' : 'player' };
     return next;
   }
-  const { finalPlayer1Score, finalPlayer2Score } = computeFinalScores({
-    player1points: next.scores[1],
-    player2points: next.scores[2],
-    player1Rack: next.racks[1],
-    player2Rack: next.racks[2],
-  });
+  // Inch scores by rank, not tile points, so leftover tiles count for nothing.
+  const { finalPlayer1Score, finalPlayer2Score } = next.mode === 'inch'
+    ? { finalPlayer1Score: next.scores[1], finalPlayer2Score: next.scores[2] }
+    : computeFinalScores({
+      player1points: next.scores[1],
+      player2points: next.scores[2],
+      player1Rack: next.racks[1],
+      player2Rack: next.racks[2],
+    });
   next.final = {
     player1Score: finalPlayer1Score,
     player2Score: finalPlayer2Score,

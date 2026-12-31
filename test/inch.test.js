@@ -9,6 +9,7 @@ process.env.DAILY_SECRET = process.env.DAILY_SECRET || 'test-secret-0123456789ab
 const { createGamesRouter } = await import('../games/routes.js');
 const { createFakePool } = await import('./fakePool.js');
 const { computeInchScore, computeInchRank, runInchBotTurn } = await import('../games/inch.js');
+const { createState, applyHumanPlay, applyPass } = await import('../games/engine.js');
 const { GO_SERVICE_URL } = await import('../rules/boardRequest.js');
 
 // 40 exchange candidates, best first; `exchangeAt` (0-based) is an exchange
@@ -96,4 +97,23 @@ test('Wally\'s Inch turn: a rank around 18th, scored by the same rule', async ()
     assert.equal(entry.score, 44);
     assert.equal(next.scores[2], 44);
   } finally { restore(); server.close(); }
+});
+
+test('Leftover tiles count for nothing in Inch, whoever goes out or passes it out', () => {
+  // You go out with Wally holding BGHNQ (Kevin's game: that gave +40).
+  const board = Array.from({ length: 15 }, () => Array(15).fill(0));
+  board[7][7] = 'A';
+  const base = {
+    ...createState({ mode: 'inch', lexicon: 'NWL23', opponentId: 'wally', bag: [], firstPlayer: 1 }),
+    board, bag: [], racks: { 1: ['T'], 2: [...'BGHNQ'] }, scores: { 1: 382, 2: 390 }, currentPlayer: 1, scorelessRun: 0,
+  };
+  const goOut = (mode) => applyHumanPlay({ ...base, mode }, [{ row: 7, col: 8, letter: 'T', isBlank: false }], () => true, { score: 0 });
+  const out = goOut('inch');
+  assert.equal(out.endReason, 'wentOut');
+  assert.deepEqual([out.final.player1Score, out.final.player2Score, out.final.winner], [382, 390, 'bot']);
+  assert.equal(goOut('classic').final.player1Score, 422);
+
+  const passed = applyPass({ ...base, scorelessRun: 5 }, 1);
+  assert.equal(passed.endReason, 'sixScoreless');
+  assert.deepEqual([passed.final.player1Score, passed.final.player2Score], [382, 390]);
 });
