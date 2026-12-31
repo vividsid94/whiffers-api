@@ -2,7 +2,7 @@
 // checked without Go.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { devilTurnsLeft, endPenaltyOf, createDrawbackState } from '../games/drawbacks.js';
+import { devilTurnsLeft, endPenaltyOf, createDrawbackState, minefieldLosses } from '../games/drawbacks.js';
 import { createState } from '../games/engine.js';
 import { origPool } from '../rules/staticData.js';
 import { toClientSnapshot } from '../games/view.js';
@@ -68,4 +68,18 @@ test('Divine Gift: your own gifted points stay hidden from you until the end', (
   assert.equal(over.scores.player1, 30);
   assert.equal(over.history[0].total, 30);
   assert.deepEqual(over.drawbacks.giftPoints, { mine: 8, theirs: 0 });
+});
+
+test('Minefield: its holder loses when either player puts a tile in the zone', () => {
+  const zone = (holder) => ({ row: 0, col: 4, holder });
+  const play = (player, row, col) => ({ type: 'play', player, placed: [{ row, col, letter: 'A' }] });
+  const losers = (zones, entry) => minefieldLosses(zones, entry).map(l => l.player);
+  assert.deepEqual(losers([zone(1)], play(1, 2, 6)), [1]);
+  assert.deepEqual(losers([zone(1)], play(2, 0, 4)), [1]);
+  assert.deepEqual(losers([zone(2)], play(1, 1, 5)), [2]);
+  assert.deepEqual(losers([zone(1)], play(2, 3, 5)), []);
+  assert.deepEqual(losers([zone(1)], play(2, 1, 7)), []);
+  // Both hold it, and the zones overlap: both lose, so it cancels out.
+  assert.deepEqual(losers([zone(1), zone(2)], play(2, 1, 5)), [1, 2]);
+  assert.deepEqual(losers([zone(1)], { type: 'pass', player: 1 }), []);
 });

@@ -655,13 +655,13 @@ export function hideScoreCut(next, player, move, scored) {
 // --- The bot's turn ---------------------------------------------------------
 
 // Wally plays the best move his drawback allows (avoiding his own lose rule
-// and Minefield zone when he can), or passes when nothing fits.
+// when he can, and never playing in his own Minefield zone), or passes when
+// nothing fits. Your zone is not his to know about.
 export async function runDrawbackBotTurn(state) {
   const ready = ensureRolls(state);
   const d = ready.drawbacks;
   const data = await postGo('/drawback-moves', movesRequest(ready, 2, {
-    // No zones: Minefield is invisible to its holder too, Wally included.
-    forBot: true, limit: 5,
+    forBot: true, limit: 5, zones: d.zones.filter(z => z.holder === 2),
   }));
   for (const move of data.moves ?? []) {
     try {
@@ -688,6 +688,14 @@ const lossFrom = (losses) => {
   return { both: true, reason: losses.map(l => l.reason).join('; ') };
 };
 
+// Minefield: whoever holds a zone loses when a tile is placed in it, by
+// either player (Kevin, 2026-12-31).
+export function minefieldLosses(zones, entry) {
+  if (entry.type !== 'play') return [];
+  const inside = (z) => entry.placed.some(t => t.row >= z.row && t.row < z.row + 3 && t.col >= z.col && t.col < z.col + 3);
+  return zones.filter(inside).map(z => ({ player: z.holder, reason: 'Minefield: a tile was placed in the zone' }));
+}
+
 // Runs after each move (`before` -> `after`): remembers the board for I'll
 // Take That, checks both players' lose conditions (and the end-of-game ones
 // when the game just ended), and lets Wally step in after an empty-board
@@ -704,20 +712,14 @@ export async function afterDrawbackMove(before, after) {
 
   if (entry && entry.type !== 'resign' && !entry.stepIn && !d.loss) {
     let loss = null;
-    // Minefield: the holder loses for placing a tile in their own zone
-    // (the opponent can play there safely).
-    if (entry.type === 'play' && entry.placed.some(t => d.zones.some(z => z.holder === entry.player && t.row >= z.row && t.row < z.row + 3 && t.col >= z.col && t.col < z.col + 3))) {
-      loss = { player: entry.player, reason: 'Minefield: played inside the zone' };
-    }
-    if (!loss) {
-      const result = await postGo('/drawback-loss', {
-        drawbackIds: ids,
-        turns: toSimTurns(next.history),
-        poolSizeBefore: before.bag.length,
-        gameEnding: next.ended,
-      });
-      loss = lossFrom(result.losses ?? []);
-    }
+    const mined = minefieldLosses(d.zones, entry);
+    const live = await postGo('/drawback-loss', {
+      drawbackIds: ids,
+      turns: toSimTurns(next.history),
+      poolSizeBefore: before.bag.length,
+      gameEnding: next.ended,
+    });
+    loss = lossFrom([...mined, ...(live.losses ?? [])]);
     if (!loss && next.ended && next.endReason !== 'resigned') {
       const result = await postGo('/drawback-loss', { drawbackIds: ids, turns: toSimTurns(next.history), atGameEnd: true });
       loss = lossFrom(result.losses ?? []);
