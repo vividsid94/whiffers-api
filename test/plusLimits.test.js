@@ -82,7 +82,16 @@ test('CSW games get the free allowance even on Whiffers+, with no upgrade offere
     assert.equal(res.status, 429);
     const body = await res.json();
     assert.equal(body.upgrade, false);
-    assert.match(body.reason, /More tomorrow/);
+    assert.match(body.reason, /^Collins games get 5 Endgame puzzles a day, even with Whiffers\+/);
+    // The day's NWL positions don't use up the Collins ones.
+    for (let i = 0; i < 6; i++) await srv.call('/analyze', position(i), 'u-plus');
+    for (let i = 0; i < 5; i++) assert.equal((await srv.call('/analyze', position(i, { rack: 'CSW', lexicon: 'CSW24' }), 'u-plus')).status, 200);
+    assert.equal((await srv.call('/analyze', position(5, { rack: 'CSW', lexicon: 'CSW24' }), 'u-plus')).status, 429);
+    // Without Whiffers+ it isn't offered for one either: it wouldn't help.
+    for (let i = 0; i < 5; i++) await srv.call('/analyze', position(i, { lexicon: 'CSW24' }), 'u-free');
+    const free = await (await srv.call('/analyze', position(5, { lexicon: 'CSW24' }), 'u-free')).json();
+    assert.equal(free.upgrade, false);
+    assert.match(free.reason, /More tomorrow/);
     // NWL puzzles have no limit on Whiffers+.
     for (let i = 0; i < 10; i++) assert.equal((await srv.call('/endgame-run?for=endgamePuzzles', { lexicon: 'NWL23' }, 'u-plus')).status, 200);
     // Solving a puzzle isn't counted, only starting one.

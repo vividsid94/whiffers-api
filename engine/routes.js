@@ -50,17 +50,22 @@ const SIGN_IN_REASONS = {
 
 // What a day's allowance is called, for the refusal ("today's 5 ...").
 const DAILY_NOUNS = { analysis: 'positions simmed in Analysis', endgamePuzzles: 'Endgame puzzles', sandbox: 'Sandbox runs' };
+const COLLINS_NOUNS = { ...DAILY_NOUNS, analysis: 'sims' };
 
-function dailyLimitBody(gate, limit, tier, user) {
-  // Free: Whiffers+ lifts it. Whiffers+ at its fair-use ceiling, or on a CSW
-  // game (free allowance): just tomorrow.
-  const upgrade = tier === 'free' && !hasPlus(user);
+function dailyLimitBody(gate, limit, tier, user, body) {
+  // Free: Whiffers+ lifts it, except on a CSW game (free allowance for
+  // everyone). Whiffers+ at its fair-use ceiling: just tomorrow.
+  const csw = tierFor({ plan: 'plus', planUntil: null }, body) === 'free';
+  const upgrade = tier === 'free' && !hasPlus(user) && !csw;
+  const collinsCap = csw && hasPlus(user);
   return {
     error: 'daily_limit',
     gate,
     limit,
     upgrade,
-    reason: upgrade
+    reason: collinsCap
+      ? `Collins games get ${limit} ${COLLINS_NOUNS[gate]} a day, even with Whiffers+. NWL games get far more.`
+      : upgrade
       ? `You've used today's ${limit} ${DAILY_NOUNS[gate]}. Whiffers+ has no daily limit.`
       : `That's today's ${limit} ${DAILY_NOUNS[gate]}. More tomorrow.`,
   };
@@ -143,16 +148,19 @@ export function createEngineRouter({ auth = null, usage = createMemoryUsage(), d
         position = positionKey(body);
         if (seen.has(req.engineUser.id, position)) return next();
       }
+      // Whiffers+ on CSW gets the free allowance, counted apart so the day's
+      // NWL games don't use it up (as Coach does, games/routes.js).
+      const counter = tier === 'free' && hasPlus(req.engineUser) ? `${gate}Csw` : gate;
       try {
-        if (await usage.take(req.engineUser.id, gate, daily[tier]) == null) {
-          return res.status(429).json(dailyLimitBody(gate, daily[tier], tier, req.engineUser));
+        if (await usage.take(req.engineUser.id, counter, daily[tier]) == null) {
+          return res.status(429).json(dailyLimitBody(gate, daily[tier], tier, req.engineUser, body));
         }
       } catch (err) {
         console.error('[engine] usage count failed:', err.message);
         return res.status(503).json({ error: 'engine_unavailable' });
       }
       // Given back if the call fails (the relay below).
-      req.usageTaken = { gate, position };
+      req.usageTaken = { counter, position };
       if (position) seen.add(req.engineUser.id, position);
       return next();
     };
@@ -162,10 +170,10 @@ export function createEngineRouter({ auth = null, usage = createMemoryUsage(), d
 
   const giveBack = (req) => {
     if (!req.usageTaken) return;
-    const { gate, position } = req.usageTaken;
+    const { counter, position } = req.usageTaken;
     req.usageTaken = null;
     if (position) seen.forget(req.engineUser.id, position);
-    usage.giveBack(req.engineUser.id, gate).catch((err) => console.error('[engine] usage give-back failed:', err.message));
+    usage.giveBack(req.engineUser.id, counter).catch((err) => console.error('[engine] usage give-back failed:', err.message));
   };
 
   const relayBody = (req) => {
