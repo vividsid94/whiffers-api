@@ -255,6 +255,10 @@ test('one free game a day, Classic only, signed in; a rematch goes on without hi
     assert.equal((await srv.mine('plus')).plus, true);
     assert.equal((await srv.post('', { mode: 'classic', coach: true, lexicon: 'CSW24' })).status, 201);
     assert.equal((await srv.post('', { mode: 'classic', coach: true, lexicon: 'CSW24' })).status, 429);
+    // Out of Coach on CSW: Whiffers+ wouldn't help, so it isn't offered.
+    const csw = await srv.post('', { mode: 'classic', coach: true, lexicon: 'CSW24' }, 'free');
+    assert.deepEqual([csw.status, csw.body.upgrade], [429, false]);
+    assert.doesNotMatch(csw.body.reason, /Whiffers\+/);
     assert.equal((await srv.post('', { mode: 'classic', coach: true })).status, 201);
   } finally { srv.close(); }
 });

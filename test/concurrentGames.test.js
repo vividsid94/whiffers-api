@@ -158,6 +158,27 @@ test('friend games and open invites count toward the 3 and are listed', async ()
   } finally { server.close(); }
 });
 
+test('an unfinished Daily is listed apart from your games and takes no slot', async () => {
+  const srv = await startServer();
+  try {
+    const d = (await srv.create('u-sid', { mode: 'daily', dailyDate: '2026-10-15' })).body;
+    let { body } = await srv.call('GET', '/mine');
+    assert.deepEqual(body.games, []);
+    assert.deepEqual(body.dailies.map((x) => [x.gameId, x.mode, x.dailyDate]), [[d.gameId, 'daily', '2026-10-15']]);
+    assert.ok(body.dailies[0].clock);
+    for (let i = 0; i < MAX_ACTIVE_GAMES; i++) assert.equal((await srv.create()).status, 201);
+    assert.equal((await srv.create()).status, 409);
+    assert.deepEqual((await srv.call('GET', '/mine', undefined, 'u-amy')).body.dailies, []);
+    // Out of time: over, and off the list.
+    const row = srv.pool.rows.get(d.gameId);
+    row.state.currentPlayer = 1;
+    row.state.clock = { ...row.state.clock, turnStartedAt: Date.now() - 24 * 60 * MINUTE };
+    ({ body } = await srv.call('GET', '/mine'));
+    assert.deepEqual(body.dailies, []);
+    assert.equal(row.state.endReason, 'timeout');
+  } finally { srv.close(); }
+});
+
 test('the Daily: starting it again goes back to the one still going', async () => {
   const srv = await startServer();
   const daily = (user, dailyDate = '2026-10-15') => srv.create(user, { mode: 'daily', dailyDate });

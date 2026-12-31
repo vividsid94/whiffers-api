@@ -67,7 +67,7 @@ export function createFakePool() {
       if (s.startsWith('SELECT id, state, version, user_id, user_name, mode, opponent_id FROM games')) {
         const [userId] = params;
         const mine = [...rows.values()]
-          .filter((r) => r.status === 'active' && r.user_id === userId && r.mode !== 'daily' && r.state?.clock)
+          .filter((r) => r.status === 'active' && r.user_id === userId && (r.mode === 'daily') === s.includes("mode = 'daily'") && r.state?.clock)
           .map((r) => ({ id: r.id, state: jsonClone(r.state), version: r.version, user_id: r.user_id, user_name: r.user_name, mode: r.mode, opponent_id: r.opponent_id }));
         return { rows: mine };
       }

@@ -42,7 +42,7 @@ import { MAX_ACTIVE_GAMES, maxGamesFor, tooManyGames } from './slots.js';
 import { timeLeft as mpTimeLeft } from '../mp/clock.js';
 import { classicDeal, dailyDeal, isDailyAvailable, isPlayableDailyDate } from './daily.js';
 import { isValidWord, SUPPORTED_GAME_LEXICONS } from './dictionary.js';
-import { insertGame, loadGame, saveGame, markGameCheese, findActiveGamesForUser, findUnfinishedDaily } from './repo.js';
+import { insertGame, loadGame, saveGame, markGameCheese, findActiveGamesForUser, findActiveDailiesForUser, findUnfinishedDaily } from './repo.js';
 import { markCheese } from './cheese.js';
 import { archiveBotGame } from './abandoned.js';
 import { parseClockSettings, newBotClock, isOutOfTime, settleClock, endOnTime, botClockView } from './botClock.js';
@@ -335,9 +335,9 @@ export function createGamesRouter(pool, { auth = null, archive = null, slots = n
   // A signed-in player's games still going, oldest first. Any that ran out
   // of time are ended (and saved) on the way, so they're never listed or
   // counted.
-  async function activeGamesFor(userId) {
+  async function activeGamesFor(userId, find = findActiveGamesForUser) {
     const now = Date.now();
-    const rows = await findActiveGamesForUser(pool, userId);
+    const rows = await find(pool, userId);
     const going = [];
     for (const row of rows) {
       if (row.state.ended) continue;
@@ -370,7 +370,7 @@ export function createGamesRouter(pool, { auth = null, archive = null, slots = n
       const player = await signedInPlayer(req);
       if (!player) throw new HttpError(401, { error: 'sign_in_required' });
       const now = Date.now();
-      const bots = (await activeGamesFor(player.userId)).map((row) => ({
+      const item = (row) => ({
         kind: 'bot',
         gameId: row.id,
         mode: row.mode,
@@ -383,10 +383,14 @@ export function createGamesRouter(pool, { auth = null, archive = null, slots = n
         cheesed: !!row.state.cheese?.[1],
         offRecord: !!row.state.offRecord,
         clock: botClockView(row.state, now),
-      }));
+        ...(row.mode === 'daily' ? { dailyDate: row.state.dailyDate } : {}),
+      });
+      const bots = (await activeGamesFor(player.userId)).map(item);
+      // Apart from games: they don't count towards max.
+      const dailies = (await activeGamesFor(player.userId, findActiveDailiesForUser)).map(item);
       const friends = slots ? (await slots.friendGames(player.userId)).map((g) => friendGameItem(g, player.userId, now)) : [];
       const { coach: coachToday = 0, coachCsw: coachCswToday = 0 } = await usage.used(player.userId).catch(() => ({}));
-      res.json({ games: [...bots, ...friends], max: player.maxGames, coachToday, coachCswToday, plus: hasPlus(player.user) });
+      res.json({ games: [...bots, ...friends], dailies, max: player.maxGames, coachToday, coachCswToday, plus: hasPlus(player.user) });
     } catch (err) {
       next(err);
     }
@@ -467,7 +471,9 @@ export function createGamesRouter(pool, { auth = null, archive = null, slots = n
         if ((await usage.take(player.userId, coachCount, limit)) != null) coachTaken = player.userId;
         else if (prev) coached = false;
         else {
-          const upgrade = !hasPlus(player.user);
+          // Collins has the same allowance with Whiffers+.
+          const csw = tierFor({ plan: 'plus', planUntil: null }, { lexicon }) === 'free';
+          const upgrade = !hasPlus(player.user) && !csw;
           throw new HttpError(429, {
             error: 'daily_limit',
             gate: 'coach',

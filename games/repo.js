@@ -135,6 +135,18 @@ export async function findActiveGamesForUser(pool, userId) {
   return rows;
 }
 
+// A signed-in player's unfinished Dailies (any day): in "Your games", but
+// not part of the cap.
+export async function findActiveDailiesForUser(pool, userId) {
+  const { rows } = await pool.query(
+    `SELECT id, state, version, user_id, user_name, mode, opponent_id FROM games
+     WHERE status = 'active' AND user_id = $1 AND mode = 'daily' AND state ? 'clock'
+     ORDER BY created_at`,
+    [userId],
+  );
+  return rows;
+}
+
 // A signed-in player's unfinished Daily for a day (the first, if there are
 // several from before starting again went back to it), or null.
 export async function findUnfinishedDaily(pool, userId, dailyDate) {
