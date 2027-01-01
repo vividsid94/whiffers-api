@@ -219,7 +219,7 @@ test('hiding, turning challenges off, and blocking all look like "unavailable"',
     const bobSees = () => call(srv.base, 'GET', '/mp/people', { user: 'u-alice' }).then((r) => r.body.people[0]);
 
     // Hidden: shown offline, can't be challenged.
-    assert.deepEqual((await call(srv.base, 'POST', '/mp/social', { user: 'u-bob', body: { showOnline: false } })).body, { showOnline: false, allowChallenges: true, challengesFrom: 'all', requestsFrom: 'anyone', blocked: [] });
+    assert.deepEqual((await call(srv.base, 'POST', '/mp/social', { user: 'u-bob', body: { showOnline: false } })).body, { showOnline: false, allowChallenges: true, challengesFrom: 'all', requestsFrom: 'anyone', allowWatching: true, blocked: [] });
     assert.equal((await bobSees()).status, 'offline');
     assert.equal((await challenge()).body.error, 'unavailable');
 
@@ -244,7 +244,7 @@ test('hiding, turning challenges off, and blocking all look like "unavailable"',
 
 test('a device syncing saved progress cannot change the social settings', async () => {
   const { mergeData } = await import('../auth/userData.js');
-  const stored = { v: 1, social: { showOnline: false, allowChallenges: true, challengesFrom: 'all', requestsFrom: 'anyone', blocked: ['u-x'] } };
+  const stored = { v: 1, social: { showOnline: false, allowChallenges: true, challengesFrom: 'all', requestsFrom: 'anyone', allowWatching: true, blocked: ['u-x'] } };
   const merged = mergeData(stored, { settings: { theme: 'dark' }, social: { showOnline: true, blocked: [] } });
   assert.deepEqual(merged.social, stored.social);
   assert.equal(merged.settings.theme, 'dark');

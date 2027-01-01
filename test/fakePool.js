@@ -25,6 +25,17 @@ export function createFakePool() {
         const row = rows.get(params[0]);
         return { rows: row ? [{ id: row.id, state: jsonClone(row.state), status: row.status, user_id: row.user_id, user_name: row.user_name }] : [] };
       }
+      // findLiveGames / loadLiveGame (games/repo.js).
+      if (s.startsWith('SELECT id, state, version, user_id, user_name, mode, opponent_id, updated_at FROM games')) {
+        const copy = (r) => ({ ...r, state: jsonClone(r.state), updated_at: new Date(r.updated_at) });
+        if (s.includes('WHERE id = $1')) return { rows: [rows.get(params[0])].filter(Boolean).map(copy) };
+        const [since, limit] = params;
+        return {
+          rows: [...rows.values()]
+            .filter((r) => r.status === 'active' && r.updated_at >= since.getTime() && r.user_id && r.mode !== 'daily' && r.state?.clock)
+            .sort((a, b) => b.updated_at - a.updated_at).slice(0, limit).map(copy),
+        };
+      }
       if (s.startsWith('SELECT id, token_hash, state, version')) {
         const row = rows.get(params[0]);
         return { rows: row ? [{ ...row, state: jsonClone(row.state), last_response: jsonClone(row.last_response) }] : [] };

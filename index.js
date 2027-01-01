@@ -20,6 +20,7 @@ import { createPgStore, ensureMultiplayerSchema } from './mp/store.js';
 import { createPgArchive, ensureArchiveSchema } from './games/archive.js';
 import { ensureGamesSchema, cleanupGames, getGameForReplay } from './games/repo.js';
 import { replayRoute } from './games/replays.js';
+import { createWatch } from './games/watch.js';
 import { createMiniRouter } from './mini/routes.js';
 import { ensureMiniSchema, cleanupMini, countedMinis } from './mini/repo.js';
 import { finishTimedOutGames, playOverdueBotTurns } from './games/abandoned.js';
@@ -179,7 +180,7 @@ if (auth) {
 // /games has its own CORS allowlist, body limit and rate limits
 // (games/routes.js), and the account routes have theirs (above); everything
 // else keeps the open, read-mostly setup.
-const notGames = (middleware) => (req, res, next) => (req.path.startsWith('/games') || req.path.startsWith('/mini') || req.path.startsWith('/mp') || req.path.startsWith('/engine') || req.path.startsWith('/film') || isAuthPath(req.path) ? next() : middleware(req, res, next));
+const notGames = (middleware) => (req, res, next) => (req.path.startsWith('/games') || req.path.startsWith('/mini') || req.path.startsWith('/mp') || req.path.startsWith('/engine') || req.path.startsWith('/film') || req.path.startsWith('/watch') || isAuthPath(req.path) ? next() : middleware(req, res, next));
 app.use(notGames(cors()));
 // POST /registry carries a GCG transcript - a 1MB cap is generous headroom
 // (real games top out well under 100KB) while still bounding request size.
@@ -212,6 +213,8 @@ if (process.env.RAILWAY_ENVIRONMENT_NAME !== 'production') {
 // Multiplayer (mp/, MULTIPLAYER_PLAN.md): its own CORS and body parsing.
 const multiplayer = createMultiplayer({ store: mpStore, auth, isAllowedOrigin, archive, slots });
 app.use('/mp', multiplayer.router);
+// Watching live games (games/watch.js).
+app.use('/watch', createWatch({ pool, mpStore, auth, notify: multiplayer.hub.sendToUser }).router);
 // Word Lookup definitions, a page at a time (defs/defs.js).
 app.use('/defs', createDefsRouter({ lookup: createPgDefs(pool) }));
 // Any finished game by id, for the Viewer (games/replays.js).

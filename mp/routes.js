@@ -527,7 +527,7 @@ export function createMultiplayer({ store, auth, isAllowedOrigin, archive = null
       const u = await ctx.adapter.findOne({ model: 'user', where: [{ field: 'id', value: id }] });
       if (u?.username) blocked.push(publicUser(u).username);
     }
-    return { showOnline: social.showOnline, allowChallenges: social.allowChallenges, challengesFrom: social.challengesFrom, requestsFrom: social.requestsFrom, blocked };
+    return { showOnline: social.showOnline, allowChallenges: social.allowChallenges, challengesFrom: social.challengesFrom, requestsFrom: social.requestsFrom, allowWatching: social.allowWatching, blocked };
   }
 
   router.get('/social', moveLimiter, async (req, res, next) => {
@@ -538,6 +538,7 @@ export function createMultiplayer({ store, auth, isAllowedOrigin, archive = null
       const self = await me(req);
       const updated = { ...(await readSocial(auth, self.id)) };
       if (typeof req.body?.showOnline === 'boolean') updated.showOnline = req.body.showOnline;
+      if (typeof req.body?.allowWatching === 'boolean') updated.allowWatching = req.body.allowWatching;
       if (typeof req.body?.allowChallenges === 'boolean') {
         updated.challengesFrom = req.body.allowChallenges ? (updated.challengesFrom === 'nobody' ? 'all' : updated.challengesFrom) : 'nobody';
       }

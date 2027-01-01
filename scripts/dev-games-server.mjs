@@ -71,6 +71,9 @@ setInterval(() => {
 // Multiplayer (mp/) on an in-memory store: games last as long as this process.
 const multiplayer = createMultiplayer({ store: mpStore, auth, isAllowedOrigin, archive, slots });
 app.use('/mp', multiplayer.router);
+// Watching live games (games/watch.js).
+const { createWatch } = await import('../games/watch.js');
+app.use('/watch', createWatch({ pool: gamesPool, mpStore, auth, notify: multiplayer.hub.sendToUser }).router);
 // Any finished game by id, for the Viewer (games/replays.js).
 const { default: cors } = await import('cors');
 const { replayRoute } = await import('../games/replays.js');

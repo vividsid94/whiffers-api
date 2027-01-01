@@ -159,6 +159,27 @@ export async function findUnfinishedDaily(pool, userId, dailyDate) {
   return rows[0] ?? null;
 }
 
+// Bot games someone signed in has played in since `since` (ms), for the
+// live list (games/watch.js). Never the Daily: everyone gets the same tiles.
+export async function findLiveGames(pool, since, limit) {
+  const { rows } = await pool.query(
+    `SELECT id, state, version, user_id, user_name, mode, opponent_id, updated_at FROM games
+     WHERE status = 'active' AND updated_at >= $1 AND user_id IS NOT NULL AND mode <> 'daily' AND state ? 'clock'
+     ORDER BY updated_at DESC LIMIT $2`,
+    [new Date(since), limit],
+  );
+  return rows;
+}
+
+// One bot game by id, for someone watching it.
+export async function loadLiveGame(pool, id) {
+  const { rows } = await pool.query(
+    'SELECT id, state, version, user_id, user_name, mode, opponent_id, updated_at FROM games WHERE id = $1',
+    [id],
+  );
+  return rows[0] ?? null;
+}
+
 // One game by id, for a replay (games/replays.js) - no token needed, so
 // only an ended game is ever used from it.
 export async function getGameForReplay(pool, id) {

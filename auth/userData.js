@@ -102,9 +102,10 @@ export function mergeStamps(a = {}, b = {}) {
 //   switch, kept in step ('nobody' = off) for older clients.
 // requestsFrom: who may send you friend requests - 'anyone', 'played'
 //   (people you've played), or 'nobody'.
+// allowWatching: whether your live games can be watched (games/watch.js).
 export const CHALLENGES_FROM = ['all', 'friends', 'nobody'];
 export const REQUESTS_FROM = ['anyone', 'played', 'nobody'];
-export const DEFAULT_SOCIAL = { showOnline: true, allowChallenges: true, challengesFrom: 'all', requestsFrom: 'anyone', blocked: [] };
+export const DEFAULT_SOCIAL = { showOnline: true, allowChallenges: true, challengesFrom: 'all', requestsFrom: 'anyone', allowWatching: true, blocked: [] };
 
 export function cleanSocial(input) {
   const s = isObj(input) ? input : {};
@@ -114,6 +115,7 @@ export function cleanSocial(input) {
     allowChallenges: challengesFrom !== 'nobody',
     challengesFrom,
     requestsFrom: REQUESTS_FROM.includes(s.requestsFrom) ? s.requestsFrom : 'anyone',
+    allowWatching: s.allowWatching !== false,
     blocked: Array.isArray(s.blocked) ? [...new Set(s.blocked.filter((id) => typeof id === 'string' && id.length <= 100))].slice(0, 500) : [],
   };
 }

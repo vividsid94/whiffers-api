@@ -73,7 +73,7 @@ export function toClientSnapshot(gameId, version, state, opts = {}) {
 
 // Points hidden from `player`'s opponent so far: Wally's in a bot game, the
 // player's own tally in multiplayer (drawbacks.js hideScoreCut).
-function hiddenPointsOf(state, player) {
+export function hiddenPointsOf(state, player) {
   const d = state.drawbacks;
   if (!d) return 0;
   if (!state.multiplayer) return player === 2 ? (d.wallyHiddenPoints ?? 0) : 0;
