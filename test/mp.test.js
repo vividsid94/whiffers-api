@@ -382,3 +382,87 @@ test('decide is only for BS games', async () => {
     assert.equal(r.status, 422);
   } finally { srv.close(); }
 });
+
+// Inch: 40 made-up exchange candidates for whatever rack Go is asked about,
+// best first, with `letters` at `rank`. down: Go can't be reached.
+function stubInchGo() {
+  const real = globalThis.fetch;
+  const go = { letters: [], rank: 15, down: false, racks: [] };
+  globalThis.fetch = async (url, init) => {
+    if (!String(url).startsWith(GO_SERVICE_URL)) return real(url, init);
+    if (go.down) return new Response('no', { status: 502 });
+    const { rack } = JSON.parse(init.body);
+    go.racks.push(rack);
+    // The filler swaps three tiles, so it never matches a two-tile exchange.
+    const moves = Array.from({ length: 40 }, (_, i) => ({
+      isExchange: true, totalValue: 100 - i, tiles: (i === go.rank - 1 ? go.letters : [...rack].slice(0, 3)).map((letter) => ({ letter, isNew: false })),
+    }));
+    return new Response(JSON.stringify({ moves }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  };
+  return { go, restore: () => { globalThis.fetch = real; } };
+}
+
+test('inch with a friend: both seats scored by their own rank, and a rematch stays Inch', async () => {
+  const srv = await startServer();
+  const { go, restore } = stubInchGo();
+  try {
+    const g = await startGame(srv, { mode: 'inch' }); // creator (seat 1) first
+    const viewOf = async (seat) => (await call(srv.base, 'GET', `/games/${g.id}`, { token: g.tokens[seat] })).body.game;
+    const swap = async (seat, rank) => {
+      const rack = (await viewOf(seat)).state.myRack;
+      Object.assign(go, { letters: rack.slice(0, 2), rank });
+      const r = await call(srv.base, 'POST', `/games/${g.id}/exchange`, { token: g.tokens[seat], body: { tiles: go.letters, clientMoveId: moveId() } });
+      return { ...r, rack };
+    };
+
+    const first = await swap(1, 15);
+    assert.equal(first.status, 200, JSON.stringify(first.body));
+    assert.equal(go.racks.at(-1), first.rack.join(''));
+    assert.equal(first.body.game.state.scores.player1, 50);
+    assert.equal(first.body.game.state.history.at(-1).inchRank, 15);
+
+    // Seat 2 is ranked on their own rack, and scored on their own side.
+    const second = await swap(2, 18);
+    assert.equal(second.status, 200, JSON.stringify(second.body));
+    assert.equal(go.racks.at(-1), second.rack.join(''));
+    assert.deepEqual([second.body.game.state.scores.player1, second.body.game.state.scores.player2], [44, 50]);
+    assert.equal(second.body.game.state.history.at(-1).player, 1);
+    assert.equal(second.body.game.state.history.at(-1).inchRank, 18);
+
+    // Too good scores nothing.
+    const third = await swap(1, 3);
+    assert.equal(third.body.game.state.scores.player1, 50);
+
+    await call(srv.base, 'POST', `/games/${g.id}/resign`, { token: g.tokens[2] });
+    await call(srv.base, 'POST', `/games/${g.id}/rematch`, { token: g.tokens[1] });
+    const again = await call(srv.base, 'POST', `/games/${g.id}/rematch`, { token: g.tokens[2] });
+    const next = await call(srv.base, 'GET', `/games/${again.body.rematchGameId}`, { token: g.tokens[1] });
+    assert.equal(next.body.game.settings.mode, 'inch');
+    assert.equal(next.body.game.state.mode, 'inch');
+  } finally { restore(); srv.close(); }
+});
+
+test('inch with a friend: nothing is played when the ranker is down, and the same move can be sent again', async () => {
+  const srv = await startServer();
+  const { go, restore } = stubInchGo();
+  try {
+    const g = await startGame(srv, { mode: 'inch' });
+    const rack = (await call(srv.base, 'GET', `/games/${g.id}`, { token: g.tokens[1] })).body.game.state.myRack;
+    Object.assign(go, { letters: rack.slice(0, 2), down: true });
+    const body = { tiles: go.letters, clientMoveId: moveId() };
+    const failed = await call(srv.base, 'POST', `/games/${g.id}/exchange`, { token: g.tokens[1], body });
+    assert.equal(failed.status, 503);
+    assert.equal(failed.body.game.state.history.length, 0);
+    assert.equal(failed.body.game.state.currentPlayer, 1);
+    go.down = false;
+    const retried = await call(srv.base, 'POST', `/games/${g.id}/exchange`, { token: g.tokens[1], body });
+    assert.equal(retried.status, 200, JSON.stringify(retried.body));
+    assert.equal(retried.body.game.state.scores.player1, 50);
+
+    // Not your turn, or a bad word, is refused without asking for a rank.
+    const asked = go.racks.length;
+    const early = await call(srv.base, 'POST', `/games/${g.id}/exchange`, { token: g.tokens[1], body: { ...body, clientMoveId: moveId() } });
+    assert.equal(early.status, 409);
+    assert.equal(go.racks.length, asked);
+  } finally { restore(); srv.close(); }
+});

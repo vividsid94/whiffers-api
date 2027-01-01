@@ -139,7 +139,7 @@ test('friend games and open invites count toward the 3 and are listed', async ()
     await mpStore.insert(a.game);
     const fresh = await mpStore.get(a.game.id);
     await mpStore.save((await joinInvite(fresh, { userId: 'u-amy', name: 'amy', guest: false }, Date.now())).game, fresh.version);
-    const b = createInvite({ settings, creator: sid, now: Date.now() });
+    const b = createInvite({ settings: { ...settings, mode: 'inch' }, creator: sid, now: Date.now() });
     await mpStore.insert(b.game);
 
     const mine = (await call('GET', '/mine')).body;
@@ -149,6 +149,8 @@ test('friend games and open invites count toward the 3 and are listed', async ()
     assert.equal(friend.opponentName, 'amy');
     assert.equal(typeof friend.clock.player1Ms, 'number');
     assert.equal(mine.games.find((g) => g.kind === 'invite').code, b.game.code);
+    // Each is listed under its own mode.
+    assert.deepEqual(mine.games.map((g) => [g.kind, g.mode]).sort(), [['invite', 'inch'], ['mp', 'classic']]);
 
     // Two friend slots used: one bot game fits, a second doesn't.
     assert.equal((await call('POST', '', { mode: 'classic', opponentId: 'wally' })).status, 201);

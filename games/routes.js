@@ -227,7 +227,7 @@ function humanSummary(state) {
 function friendGameItem(g, userId, now) {
   const seat = g.seats[1]?.userId === userId ? 1 : 2;
   const opp = seat === 1 ? 2 : 1;
-  const mode = g.settings?.mode === 'drawbacks' ? 'drawbacks' : 'classic';
+  const mode = g.settings?.mode ?? 'classic';
   if (g.status === 'waiting') {
     return { kind: 'invite', gameId: g.id, mode, code: g.code, expiresAt: g.expiresAt, yourTurn: false };
   }

@@ -43,6 +43,7 @@ import cors from 'cors';
 import rateLimit from 'express-rate-limit';
 import { MoveError } from '../games/engine.js';
 import { DrawbacksUnavailableError } from '../games/drawbacks.js';
+import { BotUnavailableError } from '../games/go.js';
 import { getRequestUser, publicUser } from '../auth/mount.js';
 import { isAuthOrigin } from '../auth/auth.js';
 import {
@@ -188,7 +189,7 @@ export function createMultiplayer({ store, auth, isAllowedOrigin, archive = null
     saveFinished(archive, {
       id: game.id,
       source: 'mp',
-      mode: ['drawbacks', 'bs'].includes(game.settings.mode) ? game.settings.mode : 'classic',
+      mode: game.settings.mode,
       lexicon: game.settings.lexicon,
       dailyDate: null,
       seats: { 1: seat(game.seats[1]), 2: seat(game.seats[2]) },
@@ -376,6 +377,11 @@ export function createMultiplayer({ store, auth, isAllowedOrigin, archive = null
             if (err instanceof DrawbacksUnavailableError) {
               console.error(`[mp ${game.id}] drawbacks unavailable -`, err.message);
               throw new HttpError(503, { error: 'drawbacks_unavailable', game: view(game, seat) });
+            }
+            // Inch: Go couldn't rank the move. Nothing was played; the browser retries.
+            if (err instanceof BotUnavailableError) {
+              console.error(`[mp ${game.id}] move generator unavailable -`, err.message);
+              throw new HttpError(503, { error: 'ranking_unavailable', game: view(game, seat) });
             }
             throw err;
           }

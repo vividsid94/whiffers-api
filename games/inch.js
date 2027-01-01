@@ -1,5 +1,6 @@
 // Inch, run on the server (it used to be fully in the browser - the
-// frontend's inchFunctions.js has the same rules). Both sides are scored the
+// frontend's inchFunctions.js has the same rules), against Wally or a friend
+// (mp/game.js). Both sides are scored the
 // same way: not by points, but by how close the move's equity rank lands to
 // the 15th-best play in the position (equity = points + leave, Go's
 // totalValue). Rank 15 exactly scores 50; better than 15th scores nothing
@@ -61,18 +62,19 @@ function rankExchange(candidates, letters) {
   return computeInchRank(candidates, played);
 }
 
-// Your play, scored by its rank. Throws MoveError for an illegal play (before
-// asking Go), BotUnavailableError if Go can't rank it.
-export async function applyHumanInchPlay(state, tiles, isValidWord) {
-  applyHumanPlay(state, tiles, isValidWord); // refuses a bad play without a Go round trip
-  const rank = rankPlay(await candidatesFor(state, 1), tiles);
-  return applyHumanPlay(state, tiles, isValidWord, { score: computeInchScore(rank), extra: { inchRank: rank } });
+// A person's play, scored by its rank. Throws MoveError for an illegal play
+// (before asking Go), BotUnavailableError if Go can't rank it. seat: 1, or
+// either one in a friend game (mp/game.js).
+export async function applyHumanInchPlay(state, tiles, isValidWord, seat = 1) {
+  applyHumanPlay(state, tiles, isValidWord, { player: seat }); // refuses a bad play without a Go round trip
+  const rank = rankPlay(await candidatesFor(state, seat), tiles);
+  return applyHumanPlay(state, tiles, isValidWord, { player: seat, score: computeInchScore(rank), extra: { inchRank: rank } });
 }
 
-export async function applyHumanInchExchange(state, letters) {
-  applyExchange(state, 1, letters); // same: refuse first
-  const rank = rankExchange(await candidatesFor(state, 1), letters);
-  return applyExchange(state, 1, letters, { score: computeInchScore(rank), extra: { inchRank: rank } });
+export async function applyHumanInchExchange(state, letters, seat = 1) {
+  applyExchange(state, seat, letters); // same: refuse first
+  const rank = rankExchange(await candidatesFor(state, seat), letters);
+  return applyExchange(state, seat, letters, { score: computeInchScore(rank), extra: { inchRank: rank } });
 }
 
 // Wally's turn: a random target rank around 18th, scored by the same rule.

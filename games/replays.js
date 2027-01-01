@@ -41,7 +41,7 @@ export function recordFromMpGame(game) {
   return {
     id: game.id,
     source: 'mp',
-    mode: game.settings?.mode === 'drawbacks' ? 'drawbacks' : 'classic',
+    mode: game.settings?.mode ?? 'classic',
     lexicon: game.settings?.lexicon,
     dailyDate: null,
     seats: { 1: seat(game.seats?.[1]), 2: seat(game.seats?.[2]) },
