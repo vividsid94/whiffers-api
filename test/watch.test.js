@@ -78,7 +78,7 @@ test('a bot game: the player\'s rack shows, the bot\'s never does', async () => 
     assert.deepEqual(game.racks, { 1: ['C', 'A', 'T'], 2: null });
     assert.ok(!('bag' in game));
     assert.equal(game.clock.running, 1);
-    assert.equal(game.clock[2], null);
+    assert.equal(game.clock[2], 20 * 60 * 1000);
   } finally { srv.close(); }
 });
 

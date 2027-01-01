@@ -29,7 +29,7 @@ import { readSocial, readIdentity } from '../auth/userData.js';
 import { publicIdentity } from '../auth/looks.js';
 import { alphabetizeRack } from '../rules/rack.js';
 import { timeLeft } from '../mp/clock.js';
-import { isOutOfTime } from './botClock.js';
+import { botTimeLeft, isOutOfTime } from './botClock.js';
 import { findLiveGames, loadLiveGame } from './repo.js';
 import { isAllowedOrigin, UUID_RE } from './routes.js';
 import { hiddenPointsOf, toClientSnapshot } from './view.js';
@@ -161,12 +161,11 @@ export function watchView(game, now) {
   };
 }
 
-// A bot has no clock of its own.
 function clockOf(game, now) {
   const { clock, state, kind } = game;
-  const running = !state.ended && clock.turnStartedAt != null && (kind === 'mp' || state.currentPlayer === 1) ? state.currentPlayer : null;
+  const running = !state.ended && clock.turnStartedAt != null ? state.currentPlayer : null;
   const left = (p) => (running === p ? timeLeft(clock, p, p, now) : clock.remaining[p]);
-  return { 1: left(1), 2: kind === 'mp' ? left(2) : null, initialMs: clock.initialMs, running };
+  return { 1: left(1), 2: kind === 'mp' ? left(2) : botTimeLeft(state, now), initialMs: clock.initialMs, running };
 }
 
 // --- Routes -----------------------------------------------------------------

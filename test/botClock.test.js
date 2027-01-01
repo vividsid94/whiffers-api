@@ -76,6 +76,9 @@ test('Wally\'s turns are never charged to you', () => {
   const after = { ...before, currentPlayer: 1 };
   const settled = settleClock(before, after, t0 + 5 * MINUTE); // Wally took 5 minutes
   assert.equal(settled.clock.remaining[1], 15 * MINUTE);
+  assert.equal(settled.clock.remaining[2], 15 * MINUTE); // his own clock, for show
+  // He can't run out: it stops at zero.
+  assert.equal(settleClock(before, after, t0 + 50 * MINUTE).clock.remaining[2], 0);
   assert.equal(settled.clock.turnStartedAt, t0 + 5 * MINUTE);
 });
 

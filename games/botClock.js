@@ -6,11 +6,13 @@
 // minutes), each started minute over costs 10 points at the end, and going
 // past the overtime loses on time - whether or not a tab is open.
 //
-// Only your clock counts. Wally's turns are never charged: your turn starts
-// the moment his move is saved.
+// The bot has a clock too, charged the same way, but only to show how long it
+// has thought: it stops at zero, and never costs the bot points or the game
+// (a slow server would hand you the win). Your turn starts the moment its
+// move is saved.
 //
 // state.clock = mp/clock.js's { initialMs, overtimeMs, remaining: { 1, 2 },
-// turnStartedAt } (remaining[2] is unused). Every game has one; the odd game
+// turnStartedAt }. Every game has one; the odd game
 // from before it (no clock) is only deleted by the 14-day cleanup (repo.js).
 
 import { createClock, chargeMove, timeLeft, isFlagged, overtimePenalty } from '../mp/clock.js';
@@ -51,15 +53,23 @@ function withPenalty(state) {
   return { ...state, final };
 }
 
+function chargeBot(clock, now) {
+  const charged = clock.turnStartedAt == null ? clock : chargeMove(clock, 2, now);
+  return { ...charged, remaining: { ...charged.remaining, 2: Math.max(0, charged.remaining[2]) }, turnStartedAt: now };
+}
+
+// The bot's time left right now, in ms (never below zero).
+export const botTimeLeft = (state, now) => Math.max(0, timeLeft(state.clock, 2, state.ended ? null : state.currentPlayer, now));
+
 // The clock after a change from `before` to `after` is saved at `now`: if it
-// was your turn, you're charged up to now; otherwise (Wally just moved) your
-// turn starts now. Once the game is over the clock stops and any overtime
+// was your turn, you're charged up to now; otherwise the bot is, and your turn
+// starts now. Once the game is over the clock stops and any overtime
 // penalty goes on the final score.
 export function settleClock(before, after, now) {
   if (!after.clock || before.ended) return after;
   let clock = before.currentPlayer === 1
     ? chargeMove(after.clock, 1, now)
-    : { ...after.clock, turnStartedAt: now };
+    : chargeBot(after.clock, now);
   if (after.ended) {
     clock = { ...clock, turnStartedAt: null };
     return withPenalty({ ...after, clock });
@@ -84,11 +94,12 @@ export function endOnTime(state, now) {
   });
 }
 
-// What the browser is sent: your time as of `now`, and whether it's
+// What the browser is sent: both times as of `now`, and whether yours is
 // running, so it can count down smoothly from the server's reading.
 export function botClockView(state, now) {
   return {
     player1Ms: yourTimeLeft(state, now),
+    player2Ms: botTimeLeft(state, now),
     initialMs: state.clock.initialMs,
     overtimeMs: state.clock.overtimeMs,
     running: !state.ended && state.currentPlayer === 1 && state.clock.turnStartedAt != null,
