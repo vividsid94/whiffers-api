@@ -8,11 +8,13 @@
 //
 // What a watcher sees is the one thing to be careful with: the players can
 // open this page too, in a second tab.
-//   - Against a bot: exactly what the player sees (their rack included),
-//     never the bot's rack or drawback.
-//   - Two people: only what both of them already know. No racks, no
-//     exchanged letters, no drawbacks, and no score cut or gift that would
-//     give a drawback away, until the game is over.
+//   - Against a bot: what the player sees (their rack included), plus the
+//     bot's drawback. Never the bot's rack.
+//   - Two people: what both of them already know, plus both drawbacks. No
+//     racks, no exchanged letters, and no hidden score cut or gift, until
+//     the game is over.
+// The players only learn the other side's drawback at the end, and could
+// look here in a second tab. Sid chose to show them anyway (2027-01-01).
 // The Daily is never here (everyone gets the same tiles), and neither is
 // Daily Starter (mini/, its own table).
 //
@@ -147,7 +149,7 @@ export function watchView(game, now) {
       history: snap.history.map((h) => ({ ...entryOf(h, h), ...(h.player === 1 && h.rack !== undefined ? { rack: h.rack } : {}) })),
       unseen: snap.unseen,
       racks: { 1: snap.myRack, 2: null },
-      drawbacks: snap.drawbacks ? { 1: snap.drawbacks.mine, 2: snap.drawbacks.wally } : null,
+      drawbacks: state.drawbacks ? { 1: state.drawbacks.ids[1], 2: state.drawbacks.ids[2] } : null,
     };
   }
   const scoreOf = (p) => state.scores[p] + hiddenPointsOf(state, p) - (state.drawbacks?.giftPoints?.[p] ?? 0);
@@ -157,7 +159,7 @@ export function watchView(game, now) {
     history: publicHistory(state),
     unseen: alphabetizeRack([...state.bag, ...state.racks[1], ...state.racks[2]]),
     racks: { 1: null, 2: null },
-    drawbacks: ended && state.drawbacks ? { 1: state.drawbacks.ids[1], 2: state.drawbacks.ids[2] } : null,
+    drawbacks: state.drawbacks ? { 1: state.drawbacks.ids[1], 2: state.drawbacks.ids[2] } : null,
   };
 }
 

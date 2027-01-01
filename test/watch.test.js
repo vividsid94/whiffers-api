@@ -98,7 +98,7 @@ test('the list: a compact board, the last play and clocks, but no racks', async 
   assert.deepEqual(boardLine({ board, blankTiles: [{ row: 1, col: 2 }], history }), { board: '.CA/..t', last: [[0, 1], [0, 2]] });
 });
 
-test('two people: no racks, drawbacks, exchanged letters, hidden cuts or gifts until it ends', () => {
+test('two people: both drawbacks, but no racks, exchanged letters, hidden cuts or gifts until it ends', () => {
   const ctx = setup();
   const history = [
     { player: 1, type: 'play', placed: [], words: ['CAT'], score: 5, fullScore: 20, hiddenAfter: 15, total: 5, rack: [...SECRET], drawbackNote: 'x' },
@@ -110,7 +110,7 @@ test('two people: no racks, drawbacks, exchanged letters, hidden cuts or gifts u
   const wrapped = (state) => ({ ...g, kind: 'mp', mode: 'drawbacks', lexicon: 'NWL23', state, players: {} });
   const view = watchView(wrapped(g.state), ctx.now());
   assert.deepEqual(view.racks, { 1: null, 2: null });
-  assert.equal(view.drawbacks, null);
+  assert.deepEqual(view.drawbacks, { 1: drawbacks.ids[1], 2: drawbacks.ids[2] });
   assert.deepEqual(view.scores, { 1: 20, 2: 20 });
   assert.deepEqual(view.history.map((h) => [h.score, h.total]), [[20, 20], [20, 20], [0, 20]]);
   assert.equal(view.history[2].exchangedCount, 2);
@@ -123,7 +123,7 @@ test('two people: no racks, drawbacks, exchanged letters, hidden cuts or gifts u
   assert.equal(over.drawbacks[1], drawbacks.ids[1]);
 });
 
-test('a bot\'s drawback stays hidden, a BS claim never says whether it\'s a bluff', async () => {
+test('a bot\'s drawback shows, never its rack, a BS claim never says whether it\'s a bluff', async () => {
   const ctx = setup();
   const drawbacks = createDrawbackState();
   await addBot(ctx, 1, { mode: 'drawbacks', state: { drawbacks } });
@@ -131,7 +131,8 @@ test('a bot\'s drawback stays hidden, a BS claim never says whether it\'s a bluf
   try {
     const { game } = (await srv.get(`/${ID(1)}`)).body;
     assert.equal(game.drawbacks[1], drawbacks.ids[1]);
-    assert.equal(game.drawbacks[2], null);
+    assert.equal(game.drawbacks[2], drawbacks.ids[2]);
+    assert.equal(game.racks[2], null);
   } finally { srv.close(); }
   const pending = { player: 1, tiles: [{ row: 7, col: 7, letter: 'Q' }], claim: 50, realScore: 12, invalidWords: ['QQ'], bluff: true };
   const g = mpGame(ctx, 2, { mode: 'bs', state: { bs: { pending, last: null } } });
