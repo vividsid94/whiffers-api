@@ -161,6 +161,18 @@ export function watchView(game, now) {
   };
 }
 
+// The board as one short string for the list: rows joined by '/', '.' for an
+// empty square, lowercase for a blank. `last` is the newest play's squares,
+// as [row, col].
+export function boardLine(view) {
+  const blanks = new Set((view.blankTiles ?? []).map((b) => `${b.row},${b.col}`));
+  const board = view.board.map((row, r) => row.map((cell, c) => (
+    typeof cell !== 'string' || !cell ? '.' : blanks.has(`${r},${c}`) ? cell.toLowerCase() : cell.toUpperCase()
+  )).join('')).join('/');
+  const last = view.history.findLast((h) => h.placed?.length)?.placed ?? [];
+  return { board, last: last.map((t) => [t.row, t.col]) };
+}
+
 function clockOf(game, now) {
   const { clock, state, kind } = game;
   const running = !state.ended && clock.turnStartedAt != null ? state.currentPlayer : null;
@@ -296,6 +308,8 @@ export function createWatch({ pool, mpStore, auth, notify = () => {}, now = Date
           players: await playersOf(game),
           scores: view.scores,
           currentPlayer: view.currentPlayer,
+          clock: view.clock,
+          ...boardLine(view),
           tilesLeft: game.state.bag.length,
           watchers: countOf(game.id),
           yours: !!viewerId && signedInIds(game).includes(viewerId),

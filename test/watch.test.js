@@ -10,7 +10,7 @@ import { createMemoryStore } from '../mp/store.js';
 import { createDrawbackState } from '../games/drawbacks.js';
 import { createFakePool } from './fakePool.js';
 import { insertGame } from '../games/repo.js';
-import { createWatch, watchView, LIVE_MS } from '../games/watch.js';
+import { boardLine, createWatch, watchView, LIVE_MS } from '../games/watch.js';
 
 const ID = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const SECRET = 'QJXZV?K'; // the rack that must not be seen
@@ -80,6 +80,22 @@ test('a bot game: the player\'s rack shows, the bot\'s never does', async () => 
     assert.equal(game.clock.running, 1);
     assert.equal(game.clock[2], 20 * 60 * 1000);
   } finally { srv.close(); }
+});
+
+test('the list: a compact board, the last play and clocks, but no racks', async () => {
+  const ctx = setup();
+  await addBot(ctx, 1);
+  const srv = await serve(ctx);
+  try {
+    const [g] = (await srv.get('')).body.games;
+    assert.equal(g.board, Array(15).fill('.'.repeat(15)).join('/'));
+    assert.deepEqual(g.last, []);
+    assert.equal(g.clock.running, 1);
+    for (const k of ['racks', 'unseen', 'history', 'drawbacks']) assert.ok(!(k in g), k);
+  } finally { srv.close(); }
+  const board = [[0, 'C', 'A'], [4, 0, 'T']];
+  const history = [{ placed: [{ row: 0, col: 1 }, { row: 0, col: 2 }] }, { placed: [] }];
+  assert.deepEqual(boardLine({ board, blankTiles: [{ row: 1, col: 2 }], history }), { board: '.CA/..t', last: [[0, 1], [0, 2]] });
 });
 
 test('two people: no racks, drawbacks, exchanged letters, hidden cuts or gifts until it ends', () => {
