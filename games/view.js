@@ -23,13 +23,7 @@ export function toClientSnapshot(gameId, version, state, opts = {}) {
   const opp = me === 1 ? 2 : 1;
   const view = (p) => (p === me ? 1 : 2); // a stored seat -> the viewer's numbering
   const reveal = state.ended;
-  // Drawbacks: until the game ends, a score cut that would give the
-  // opponent's drawback away stays hidden (their board shows the normal
-  // score); the real one is revealed at game over.
-  const hidden = !reveal ? hiddenPointsOf(state, opp) : 0;
-  // Divine Gift (the opponent's): points you've really scored but don't see
-  // until the end.
-  const gift = !reveal ? (state.drawbacks?.giftPoints?.[me] ?? 0) : 0;
+  const shown = shownScores(state, me);
   return {
     gameId,
     version,
@@ -42,7 +36,7 @@ export function toClientSnapshot(gameId, version, state, opts = {}) {
     board: state.board,
     blankTiles: state.blankTiles,
     myRack: state.racks[me],
-    scores: { player1: state.scores[me] - gift, player2: state.scores[opp] + hidden },
+    scores: { player1: shown.mine, player2: shown.theirs },
     currentPlayer: view(state.currentPlayer),
     botPending: !state.multiplayer && !state.ended && state.currentPlayer === 2,
     scorelessRun: state.scorelessRun,
@@ -68,6 +62,20 @@ export function toClientSnapshot(gameId, version, state, opts = {}) {
     series: seriesView(state, me),
     // A bot game's clock (games/botClock.js); multiplayer sends its own.
     clock: state.clock && !state.multiplayer ? botClockView(state, opts.now ?? Date.now()) : undefined,
+  };
+}
+
+// Both scores as `me` may see them. Drawbacks, until the game ends: a score
+// cut that would give the opponent's drawback away stays hidden (you see
+// their normal score), and so do points you've really scored from the
+// opponent's Divine Gift. Anything that shows a player a live score uses
+// this, never state.scores.
+export function shownScores(state, me) {
+  const opp = me === 1 ? 2 : 1;
+  if (state.ended) return { mine: state.scores[me], theirs: state.scores[opp] };
+  return {
+    mine: state.scores[me] - (state.drawbacks?.giftPoints?.[me] ?? 0),
+    theirs: state.scores[opp] + hiddenPointsOf(state, opp),
   };
 }
 

@@ -204,3 +204,28 @@ test('the Daily: starting it again goes back to the one still going', async () =
     assert.equal(row.state.endReason, 'timeout');
   } finally { srv.close(); }
 });
+
+test('"Your games" never gives away a hidden score cut or gift', async () => {
+  const pool = createFakePool();
+  const drawbacks = { ids: { 1: 1, 2: 2 }, wallyHiddenPoints: 7, hiddenPoints: { 1: 3, 2: 4 }, giftPoints: { 1: 10, 2: 0 } };
+  const state = { mode: 'drawbacks', currentPlayer: 1, history: [], scores: { 1: 63, 2: 16 }, drawbacks };
+  const clock = { remaining: { 1: 1000, 2: 1000 }, initialMs: 1000, overtimeMs: 0, turnStartedAt: null };
+  const friendGame = {
+    id: 'f', status: 'active', settings: { mode: 'drawbacks' }, clock, state: { ...state, multiplayer: true },
+    seats: { 1: { userId: 'u-sid', name: 'sid' }, 2: { userId: 'u-amy', name: 'amy' } },
+  };
+  const app = express();
+  app.use('/games', createGamesRouter(pool, { auth: fakeAuth, archive: createMemoryArchive(), slots: { friendGames: async () => [friendGame], count: async () => 0 } }));
+  const server = await new Promise((resolve) => { const s = app.listen(0, () => resolve(s)); });
+  const base = `http://127.0.0.1:${server.address().port}/games`;
+  const headers = (user) => ({ 'Content-Type': 'text/plain', 'X-Test-User': user });
+  const scores = async (user) => Object.fromEntries((await (await fetch(`${base}/mine`, { headers: headers(user) })).json()).games.map((g) => [g.kind, [g.yourScore, g.theirScore]]));
+  try {
+    const made = await fetch(base, { method: 'POST', headers: headers('u-sid'), body: JSON.stringify({ mode: 'classic', opponentId: 'wally' }) });
+    const row = pool.rows.get((await made.json()).gameId);
+    Object.assign(row.state, { scores: state.scores, drawbacks });
+    assert.deepEqual(await scores('u-sid'), { bot: [53, 23], mp: [53, 20] });
+    // Amy's side: her own real score, sid's with his cut hidden.
+    assert.deepEqual((await scores('u-amy')).mp, [16, 66]);
+  } finally { server.close(); }
+});

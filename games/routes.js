@@ -33,7 +33,7 @@ import {
   createState, applyHumanPlay, applyExchange, applyPass, applyResign,
   assertTileConservation, MoveError,
 } from './engine.js';
-import { toClientSnapshot } from './view.js';
+import { shownScores, toClientSnapshot } from './view.js';
 import { runBotTurn, summarizeBotMove, BotUnavailableError } from './bot.js';
 import { botReply } from './botReply.js';
 import { applyHumanInchPlay, applyHumanInchExchange } from './inch.js';
@@ -232,13 +232,14 @@ function friendGameItem(g, userId, now) {
     return { kind: 'invite', gameId: g.id, mode, code: g.code, expiresAt: g.expiresAt, yourTurn: false };
   }
   const yourTurn = g.state.currentPlayer === seat;
+  const shown = shownScores(g.state, seat);
   return {
     kind: 'mp',
     gameId: g.id,
     mode,
     opponentName: g.seats[opp]?.name ?? 'Friend',
-    yourScore: g.state.scores[seat],
-    theirScore: g.state.scores[opp],
+    yourScore: shown.mine,
+    theirScore: shown.theirs,
     yourTurn,
     moves: g.state.history?.length ?? 0,
     cheesed: !!g.state.cheese?.[seat],
@@ -378,8 +379,8 @@ export function createGamesRouter(pool, { auth = null, archive = null, slots = n
         mode: row.mode,
         opponentId: row.opponent_id,
         version: row.version,
-        yourScore: row.state.scores[1],
-        theirScore: row.state.scores[2],
+        yourScore: shownScores(row.state, 1).mine,
+        theirScore: shownScores(row.state, 1).theirs,
         yourTurn: row.state.currentPlayer === 1,
         moves: row.state.history?.length ?? 0,
         cheesed: !!row.state.cheese?.[1],
