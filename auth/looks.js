@@ -111,6 +111,4 @@ export const publicIdentity = (identity) => ({
   shimmer: identity?.shimmer === true,
   // Whiffers+ (auth/plan.js): the badge by their name.
   plus: identity?.plus === true,
-  // Their level (auth/levels.js).
-  level: identity?.level ?? null,
 });

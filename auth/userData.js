@@ -180,7 +180,7 @@ export async function readIdentity(auth, userId) {
     readUserData(auth, userId),
     ctx.adapter.findOne({ model: 'user', where: [{ field: 'id', value: userId }] }),
   ]);
-  return { ...identityFrom(data), plus: hasPlus(user), level: data.level ?? null };
+  return { ...identityFrom(data), plus: hasPlus(user) };
 }
 
 // Direct-challenge settings (mp/challenges.js).

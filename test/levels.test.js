@@ -1,7 +1,7 @@
 // node --test
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { pointsFor, levelAt } from '../auth/levels.js';
+import { pointsFor, pointsToNext, levelAt } from '../auth/levels.js';
 import { mergeData } from '../auth/userData.js';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -16,6 +16,7 @@ test('levels: the totals in LEVELS_PLAN.md', () => {
   for (const [level, total] of [[2, 60], [3, 130], [5, 300], [10, 900], [15, 1750], [20, 2850], [25, 4200], [30, 5800], [40, 9750], [50, 14700], [75, 31450], [100, 54450]]) {
     assert.equal(levelAt(total), level);
     assert.equal(levelAt(total - 1), level - 1);
+    assert.equal(pointsToNext(total - 1, level - 1), 1);
   }
   assert.equal(levelAt(0), 1);
 });

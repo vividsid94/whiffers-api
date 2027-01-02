@@ -19,7 +19,7 @@ import { dailyStreak, finishedDaily } from '../games/dailyStreak.js';
 import { profileStats } from '../games/profile.js';
 import { friendshipsFor } from './friends.js';
 import { unlocksFromLines } from './unlocks.js';
-import { pointsFor, levelAt } from './levels.js';
+import { pointsFor, pointsToNext, levelAt } from './levels.js';
 import { planOf, hasPlus } from './plan.js';
 
 // Paths that need credentialed CORS instead of the app's open CORS.
@@ -128,7 +128,8 @@ export function mountAuth(app, auth, env = process.env, { archive = null, minis 
   // Unlocks the server can prove (auth/unlocks.js), folded into the player's
   // saved unlocks so each keeps the time it was first earned, and the level
   // those and their games come to (auth/levels.js). Returns the
-  // saved progress as it now stands. A caller that needs the player's game
+  // saved progress as it now stands, and the points to the next level (toNext).
+  // A caller that needs the player's game
   // lines or puzzle stats itself (the profile) passes them in - as values or
   // pending promises - so each is read once; every read here runs at once.
   async function refreshUnlocks(userId, { lines: givenLines, puzzles: givenPuzzles, minis: givenMinis } = {}) {
@@ -143,14 +144,16 @@ export function mountAuth(app, auth, env = process.env, { archive = null, minis 
     const earned = unlocksFromLines(lines, { hwr: stored.data.hwr, puzzles, friendsSince: since ? new Date(since).toISOString() : null });
     const fresh = Object.entries(earned).filter(([id]) => !stored.data.unlocks?.[id]);
     const add = Object.fromEntries(fresh.map(([id, at]) => [id, { at, seen: false }]));
-    const level = Math.max(stored.data.level ?? 0, levelAt(pointsFor({ lines, unlocks: { ...stored.data.unlocks, ...add }, starters })));
-    if (!fresh.length && level === stored.data.level) return stored;
+    const points = pointsFor({ lines, unlocks: { ...stored.data.unlocks, ...add }, starters });
+    const level = Math.max(stored.data.level ?? 0, levelAt(points));
+    const toNext = pointsToNext(points, level);
+    if (!fresh.length && level === stored.data.level) return { ...stored, toNext };
     try {
-      return await writeUserData(auth, userId, { unlocks: add }, { level });
+      return { ...await writeUserData(auth, userId, { unlocks: add }, { level }), toNext };
     } catch (err) {
       // Showing them matters more than storing them: store next time.
       console.error('saving unlocks failed:', err.message);
-      return { ...stored, data: { ...stored.data, level, unlocks: { ...stored.data.unlocks, ...add } } };
+      return { ...stored, toNext, data: { ...stored.data, level, unlocks: { ...stored.data.unlocks, ...add } } };
     }
   }
 
@@ -271,7 +274,7 @@ export function mountAuth(app, auth, env = process.env, { archive = null, minis 
       // Don't let a failure surface as an unhandled rejection before
       // refreshUnlocks awaits them; the awaits below still throw.
       linesP.catch(() => {}); puzzlesP.catch(() => {}); minisP.catch(() => {});
-      const saved = (await refreshUnlocks(user.id, { lines: linesP, puzzles: puzzlesP, minis: minisP })).data;
+      const { data: saved, toNext } = await refreshUnlocks(user.id, { lines: linesP, puzzles: puzzlesP, minis: minisP });
       const [lines, puzzles, starters] = await Promise.all([linesP, puzzlesP, minisP]);
       // Daily Starter: apart from the stats, since you start ahead.
       const starter = { games: starters.length, wins: starters.filter((g) => g.won).length };
@@ -287,7 +290,7 @@ export function mountAuth(app, auth, env = process.env, { archive = null, minis 
         best: hwr?.best ?? 0,
         exhibits: Object.entries(hwr?.exhibits ?? {}).map(([id, e]) => ({ id, at: e.at })).sort((a, b) => b.at.localeCompare(a.at)),
       };
-      res.json({ profile: { username: publicUser(user).username, joinedAt: joined, ...identityFrom(saved), plus: hasPlus(user), level: saved.level }, stats: await withCurrentNames(auth, profileStats(lines)), museum, puzzles, unlocks, starter });
+      res.json({ profile: { username: publicUser(user).username, joinedAt: joined, ...identityFrom(saved), plus: hasPlus(user), level: saved.level, toNext }, stats: await withCurrentNames(auth, profileStats(lines)), museum, puzzles, unlocks, starter });
     } catch (err) {
       console.error('GET /profiles/:username failed:', err.message);
       res.status(500).json({ error: 'Could not load that profile' });

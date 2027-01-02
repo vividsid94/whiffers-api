@@ -7,6 +7,7 @@ import { dateKeyAt } from '../games/daily.js';
 import { finishedDaily, onTime } from '../games/dailyStreak.js';
 import { ALL_UNLOCK_IDS } from './unlockCatalog.js';
 
+// The site's popup repeats these (whiffers components/Account/LevelSheet.jsx).
 const FINISH = 10;
 const FINISHES_A_DAY = 3;
 const UNLOCK = 40;
@@ -73,6 +74,9 @@ export function pointsFor({ lines = [], unlocks = {}, starters = [] }) {
   const played = starters.filter((g) => g.endReason !== 'resigned');
   return points + STREAK_WEEK * streakWeeks([...dailies, ...played]);
 }
+
+// Points still needed for the level after `level`.
+export const pointsToNext = (points, level) => Math.max(0, 50 * level + 5 * level * (level + 1) - points);
 
 // Level L to L+1 costs 50 + 10L.
 export function levelAt(points) {
