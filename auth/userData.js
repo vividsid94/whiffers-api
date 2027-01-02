@@ -12,6 +12,8 @@
 //   hwr:      { best: number, exhibits: { [id]: { at: ISO, seen: boolean } } }
 //   unlocks:  { [id]: { at: ISO, seen: boolean } }   (auth/unlocks.js)
 //   unlockCounts: { [key]: number }   counters for "do X N times" eggs
+//   level:     number, the highest reached (auth/levels.js); never from a device
+//   levelSeen: number, the last one announced to them
 //   social:   { showOnline, allowChallenges, challengesFrom, requestsFrom, blocked: [userId] }
 //             (direct challenges, mp/challenges.js) - changed only through
 //             its own routes, never by a device's saved-progress sync
@@ -64,6 +66,8 @@ export function cleanData(input) {
   }
   if (isObj(input.unlocks)) out.unlocks = cleanStamps(input.unlocks, 300);
   if (isObj(input.unlockCounts)) out.unlockCounts = cleanCounts(input.unlockCounts);
+  if (num(input.level)) out.level = num(input.level);
+  if (num(input.levelSeen)) out.levelSeen = num(input.levelSeen);
   if (isObj(input.social)) out.social = cleanSocial(input.social);
   return out;
 }
@@ -130,6 +134,12 @@ export function mergeData(stored, incoming) {
   const out = { v: 1 };
   // Social settings aren't part of a device's sync: keep what's stored.
   if (a.social) out.social = a.social;
+  // Nor is the level, beyond having seen it.
+  if (a.level) {
+    out.level = a.level;
+    const seen = Math.min(a.level, Math.max(a.levelSeen ?? 0, b.levelSeen ?? 0));
+    if (seen) out.levelSeen = seen;
+  }
   if (a.settings || b.settings) out.settings = { ...a.settings, ...b.settings };
   if (b.streak || a.streak) out.streak = b.streak ?? a.streak;
   if (a.hwr || b.hwr) {
@@ -170,7 +180,7 @@ export async function readIdentity(auth, userId) {
     readUserData(auth, userId),
     ctx.adapter.findOne({ model: 'user', where: [{ field: 'id', value: userId }] }),
   ]);
-  return { ...identityFrom(data), plus: hasPlus(user) };
+  return { ...identityFrom(data), plus: hasPlus(user), level: data.level ?? null };
 }
 
 // Direct-challenge settings (mp/challenges.js).
@@ -191,11 +201,13 @@ export async function writeSocial(auth, userId, social) {
   return data.social;
 }
 
-export async function writeUserData(auth, userId, incoming) {
+// level: a new highest level (only the server passes one).
+export async function writeUserData(auth, userId, incoming, { level = 0 } = {}) {
   const ctx = await auth.$context;
   const row = await ctx.adapter.findOne({ model: 'userData', where: [{ field: 'userId', value: userId }] });
   const stored = row ? (typeof row.data === 'string' ? JSON.parse(row.data) : row.data) : {};
   const data = mergeData(stored, incoming);
+  if (level > (data.level ?? 0)) data.level = level;
   const updatedAt = new Date();
   if (row) {
     await ctx.adapter.update({ model: 'userData', where: [{ field: 'userId', value: userId }], update: { data, updatedAt } });
